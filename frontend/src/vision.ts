@@ -30,7 +30,16 @@ export async function detect(frame: HTMLCanvasElement) {
 
 let reader: Worker | undefined;
 let readerLang = "";
-async function recognize(frame: HTMLCanvasElement, lang: Lang) {
+let ocrQueue = Promise.resolve();
+function recognize(frame: HTMLCanvasElement, lang: Lang) {
+  const result = ocrQueue.then(() => recognizeFrame(frame, lang));
+  ocrQueue = result.then(
+    () => {},
+    () => {},
+  );
+  return result;
+}
+async function recognizeFrame(frame: HTMLCanvasElement, lang: Lang) {
   const langs = { en: "eng", hi: "hin+eng", kn: "kan+eng" }[lang];
   if (!reader || readerLang !== langs) {
     await reader?.terminate();
@@ -41,10 +50,11 @@ async function recognize(frame: HTMLCanvasElement, lang: Lang) {
       corePath: "/vision/ocr/tesseract-core-lstm.wasm.js",
       langPath: "/vision/ocr",
       gzip: false,
+      cachePath: "drishti-best-v2",
     });
     readerLang = langs;
   }
-  return (await reader.recognize(frame)).data;
+  return (await reader.recognize(frame, { rotateAuto: true })).data;
 }
 
 export function denomination(input: string) {
@@ -59,7 +69,19 @@ export function denomination(input: string) {
     amounts.size !== 1
   )
     return null;
-  return [...amounts][0];
+  return [...amounts][0] ?? null;
+}
+
+export async function readBankPrint(bitmap: ImageBitmap, lang: Lang) {
+  const c = document.createElement("canvas");
+  c.width = bitmap.width * 2;
+  c.height = bitmap.height * 2;
+  c.getContext("2d")!.drawImage(bitmap, 0, 0, c.width, c.height);
+  bitmap.close();
+  const text = (await recognize(c, lang)).text;
+  if (!/reserve\s+bank|bank\s+of\s+india|भारतीय रिज़?र्व/i.test(text))
+    return null;
+  return denomination(text);
 }
 
 export async function readFrame(
@@ -82,7 +104,11 @@ export async function readFrame(
   }
   const { text, confidence } = await recognize(frame, lang);
   if (mode === "currency") {
-    const amount = confidence >= 50 && denomination(text);
+    const bankName =
+      /reserve bank|government of india|भारतीय रिज़?र्व|भारत सरकार|ರಿಸರ್ವ್ ಬ್ಯಾಂಕ್/i.test(
+        text,
+      );
+    const amount = bankName && confidence >= 50 && denomination(text);
     return amount
       ? phrase(
           lang,
@@ -127,6 +153,7 @@ export async function describe(
   frame: HTMLCanvasElement,
   lang: Lang,
   guardian: boolean,
+  target?: string,
   onObjects?: (objects: Awaited<ReturnType<typeof detect>>) => void,
 ) {
   const objects = (await detect(frame)).sort(
@@ -134,10 +161,11 @@ export async function describe(
   );
   onObjects?.(objects);
   return objects
-    .filter(
-      (p) =>
-        !guardian ||
-        (p.bbox[2] * p.bbox[3]) / (frame.width * frame.height) > 0.1,
+    .filter((p) =>
+      target
+        ? p.class === target
+        : !guardian ||
+          (p.bbox[2] * p.bbox[3]) / (frame.width * frame.height) > 0.1,
     )
     .slice(0, guardian ? 1 : 4)
     .map((p) => {

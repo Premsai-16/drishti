@@ -1,3 +1,5 @@
+import { classifyNote } from "./currencyModel";
+import { straightenNote } from "./noteCrop";
 import jsfeat from "jsfeat";
 
 interface Point {
@@ -12,10 +14,18 @@ interface Features {
 }
 interface Reference extends Features {
   amount: string;
+  height: number;
+  thumbnail: number[];
 }
 type Match = { x: number; y: number; u: number; v: number };
-export function features(image: HTMLCanvasElement, width: number): Features {
-  const c = document.createElement("canvas");
+export function features(
+  image: HTMLCanvasElement | OffscreenCanvas | ImageBitmap,
+  width: number,
+) {
+  const c =
+    typeof document === "undefined"
+      ? new OffscreenCanvas(1, 1)
+      : document.createElement("canvas");
   c.width = width;
   c.height = Math.round((image.height * width) / image.width);
   const ctx = c.getContext("2d")!;
@@ -50,6 +60,9 @@ export function features(image: HTMLCanvasElement, width: number): Features {
   const descriptors = new jsfeat.matrix_t(32, points.length, jsfeat.U8C1_t);
   jsfeat.orb.describe(gray, points, points.length, descriptors);
   return {
+    gray: gray.data as Uint8Array,
+    width,
+    height: c.height,
     points: points.map((p) => [p.x, p.y]),
     bits: Array.from(
       new Int32Array(descriptors.data.buffer, 0, 8 * points.length),
@@ -61,7 +74,53 @@ function bitCount(n: number) {
   n = (n & 0x33333333) + ((n >>> 2) & 0x33333333);
   return (((n + (n >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
 }
-function support(camera: Features, ref: Reference) {
+type CameraFeatures = ReturnType<typeof features>;
+function layoutAgreement(
+  camera: CameraFeatures,
+  ref: Reference,
+  p: Match,
+  a: number,
+  b: number,
+) {
+  // Sample the whole projected banknote. The portrait and bank name occur on several amounts.
+  let count = 0,
+    sumX = 0,
+    sumY = 0,
+    xx = 0,
+    yy = 0,
+    xy = 0;
+  const { gray, width, height } = camera;
+  for (let row = 0; row < 14; row++)
+    for (let col = 0; col < 28; col++) {
+      const dx = ((col + 0.5) * 450) / 28 - p.x,
+        dy = ((row + 0.5) * ref.height) / 14 - p.y;
+      const u = Math.round(p.u + a * dx - b * dy),
+        v = Math.round(p.v + b * dx + a * dy);
+      if (u < 2 || u >= width - 2 || v < 2 || v >= height - 2) continue;
+      const y =
+        (gray[v * width + u]! +
+          gray[(v - 2) * width + u]! +
+          gray[(v + 2) * width + u]! +
+          gray[v * width + u - 2]! +
+          gray[v * width + u + 2]!) /
+        5;
+      const x = ref.thumbnail[row * 28 + col]!;
+      count++;
+      sumX += x;
+      sumY += y;
+      xx += x * x;
+      yy += y * y;
+      xy += x * y;
+    }
+  if (count < 180) return 0;
+  return (
+    (count * xy - sumX * sumY) /
+    Math.sqrt(
+      Math.max(1, (count * xx - sumX * sumX) * (count * yy - sumY * sumY)),
+    )
+  );
+}
+function support(camera: CameraFeatures, ref: Reference) {
   const matches: Match[] = [];
   for (let i = 0; i < ref.points.length; i++) {
     let best = 257,
@@ -99,18 +158,40 @@ function support(camera: Features, ref: Reference) {
         dv = q.v - p.v,
         a = (du * dx + dv * dy) / dist,
         b = (dv * dx - du * dy) / dist;
-      let votes = 0;
+      // Reject collapsed transforms where unrelated reference patches map to one camera corner.
+      const scaleSquared = a * a + b * b;
+      if (scaleSquared < 0.25 || scaleSquared > 4) continue;
+      let votes = 0,
+        minX = Infinity,
+        maxX = -Infinity,
+        minY = Infinity,
+        maxY = -Infinity;
       for (const m of matches) {
         const ex = p.u + a * (m.x - p.x) - b * (m.y - p.y) - m.u,
           ey = p.v + b * (m.x - p.x) + a * (m.y - p.y) - m.v;
-        if (ex * ex + ey * ey < 36) votes++;
+        if (ex * ex + ey * ey < 36) {
+          votes++;
+          minX = Math.min(minX, m.x);
+          maxX = Math.max(maxX, m.x);
+          minY = Math.min(minY, m.y);
+          maxY = Math.max(maxY, m.y);
+        }
       }
-      strongest = Math.max(strongest, votes);
+      if (
+        votes >= 6 &&
+        votes * 2 > strongest &&
+        maxX - minX >= 82 &&
+        maxY - minY >= 24
+      ) {
+        const agreement = layoutAgreement(camera, ref, p, a, b);
+        if (agreement > 0.3)
+          strongest = Math.max(strongest, votes * agreement * 2);
+      }
     }
   return strongest;
 }
 let references: Promise<Reference[]> | undefined;
-export async function matchNote(frame: HTMLCanvasElement) {
+export async function matchNote(frame: HTMLCanvasElement | ImageBitmap) {
   references ??= fetch("/vision/banknotes.json")
     .then((r) => {
       if (!r.ok) throw Error("Note references unavailable");
@@ -121,17 +202,109 @@ export async function matchNote(frame: HTMLCanvasElement) {
       throw e;
     });
   const refs = await references!;
+  const original = matchLayout(frame, refs, [500, 720, 420, 590, 880]);
+  if (original) return original;
+  const crop = straightenNote(frame);
+  if (crop) {
+    const aligned = matchLayout(crop, refs, [450, 600]);
+    if (aligned) return aligned;
+    const printed = compareCrop(crop, refs);
+    if (printed) return printed;
+  }
+  const detected = await classifyNote(frame);
+  if (detected) return detected;
+  if (crop) {
+    const classified = await classifyNote(crop);
+    if (classified) return classified;
+  }
+  // A square centre crop removes peripheral background in wide or portrait camera feeds.
+  const side = Math.min(frame.width, frame.height);
+  if (side === Math.max(frame.width, frame.height)) return null;
+  const center =
+    typeof OffscreenCanvas === "undefined"
+      ? document.createElement("canvas")
+      : new OffscreenCanvas(side, side);
+  center.width = center.height = side;
+  center
+    .getContext("2d")!
+    .drawImage(
+      frame,
+      (frame.width - side) / 2,
+      (frame.height - side) / 2,
+      side,
+      side,
+      0,
+      0,
+      side,
+      side,
+    );
+  return classifyNote(center);
+}
+function matchLayout(
+  frame: HTMLCanvasElement | OffscreenCanvas | ImageBitmap,
+  refs: Reference[],
+  widths: number[],
+) {
   const scores = new Map<string, number>();
-  for (const width of [500, 720]) {
+  for (const width of widths) {
     const camera = features(frame, width);
     for (const ref of refs)
       scores.set(
         ref.amount,
         Math.max(scores.get(ref.amount) || 0, support(camera, ref)),
       );
+    const ranked = [...scores.values()].sort((a, b) => b - a);
+    if (ranked[0]! >= 42 && ranked[0]! > (ranked[1] || 0) * 3) break;
   }
   const [best, next] = [...scores].sort((a, b) => b[1] - a[1]);
   return best && best[1] >= 10 && best[1] > (next?.[1] || 0) * 1.6
+    ? best[0]
+    : null;
+}
+
+function compareCrop(
+  crop: OffscreenCanvas | HTMLCanvasElement,
+  refs: Reference[],
+) {
+  const c =
+    typeof OffscreenCanvas === "undefined"
+      ? document.createElement("canvas")
+      : new OffscreenCanvas(28, 14);
+  c.width = 28;
+  c.height = 14;
+  const ctx = c.getContext("2d")!;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(crop, 0, 0, 28, 14);
+  const data = ctx.getImageData(0, 0, 28, 14).data;
+  const pixels = Array.from(
+    { length: 392 },
+    (_, i) =>
+      0.299 * data[4 * i]! +
+      0.587 * data[4 * i + 1]! +
+      0.114 * data[4 * i + 2]!,
+  );
+  const center = (values: number[]) => {
+    const mean = values.reduce((a, b) => a + b) / values.length;
+    const norm = Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0));
+    return values.map((v) => (v - mean) / (norm || 1));
+  };
+  const input = center(pixels),
+    scores = new Map<string, number>();
+  for (const ref of refs) {
+    const pattern = center(ref.thumbnail);
+    let forward = 0,
+      reverse = 0;
+    for (let i = 0; i < input.length; i++) {
+      forward += input[i]! * pattern[i]!;
+      reverse += input[i]! * pattern[input.length - 1 - i]!;
+    }
+    scores.set(
+      ref.amount,
+      Math.max(scores.get(ref.amount) || 0, forward, reverse),
+    );
+  }
+  const [best, next] = [...scores].sort((a, b) => b[1] - a[1]);
+  return best && best[1] > 0.58 && best[1] - (next?.[1] || 0) > 0.12
     ? best[0]
     : null;
 }

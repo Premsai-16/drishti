@@ -6,6 +6,12 @@ Drishti is an audio-first camera workspace for reading print, recognizing Indian
 
 The `frontend/` workspace contains React, camera capture, OCR, tracking and PWA assets. The `backend/` workspace contains the Express API and provider integrations. From the repository root, use `npm install` and `npm run dev:both`, then open the printed localhost address. For a phone, serve the production build over HTTPS. Browsers require camera permission, and the voice-command button also requires microphone access and a supported speech recognition service. Spoken output uses the voices installed on the device. The language selector supports English, Hindi and Kannada.
 
+## Hands-free demo
+
+Activate **Start hands-free assistant** once and allow camera and microphone access. Show a note and hold it steady until the denomination is spoken. Say “count cash” to start a total, remove each note before showing the next, and say “undo last note” to correct the count. Say “open live detection” for obstacle alerts, “stop live detection” to return to scanning, or “read this” to hear print. “Stop talking” silences current speech. “What can I say?” reads command examples.
+
+“Prepare offline” downloads the camera resources for the selected language. “Offline status” reads availability for note matching, object detection and OCR. Offline speech recognition depends on the browser and device.
+
 ## Camera demo
 
 - Select **Describe scene** to hear recognized objects and their positions in the frame.
@@ -26,4 +32,6 @@ Run `npm run build` to generate the standalone web app in `dist`. The backend co
 
 ## Recognition resources
 
-Object recognition uses TensorFlow.js COCO-SSD with the lite MobileNet v2 model. Tesseract.js uses the English, Hindi and Kannada models from the tessdata_fast project. Currency matching uses jsfeat ORB feature descriptors derived from front and reverse reference photographs in the Wikimedia Commons Indian rupee banknote collection. The local reference set includes front and reverse designs for ₹1, ₹2, ₹5, ₹10, ₹20, ₹50, ₹100, ₹200, ₹500, ₹1,000 and ₹2,000. Coverage varies by issue and condition. This list includes historical notes. Recognition does not establish authenticity.
+Object recognition uses TensorFlow.js COCO-SSD with the lite MobileNet v2 model. Tesseract.js uses the English, Hindi and Kannada models from the tessdata_best project. Currency matching uses jsfeat ORB feature descriptors derived from front and reverse reference photographs in the Wikimedia Commons Indian rupee banknote collection. The local reference set includes front and reverse designs for ₹1, ₹2, ₹5, ₹10, ₹20, ₹50, ₹100, ₹200, ₹500, ₹1,000 and ₹2,000. Coverage varies by issue and condition. This list includes historical notes. Recognition does not establish authenticity.
+
+The banknote scanner checks the geometric distribution and layout of matching features. Ambiguous images can also be checked using the local YOLO and MobileNet ONNX models from [Indian Currency Detector](https://huggingface.co/Rathnavelu/indian-currency-cnn-yolo). Camera focus, cropping and note series affect recognition.

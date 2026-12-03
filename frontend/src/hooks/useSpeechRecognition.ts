@@ -1,6 +1,6 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback } from "react";
 
-type MicPermission = 'granted' | 'denied' | 'default';
+type MicPermission = "granted" | "denied" | "default";
 
 export interface SpeechRecognitionResult {
   transcript: string;
@@ -27,7 +27,7 @@ interface WebSpeechRecognition {
 
 export function detectWakePhrase(
   transcript: string,
-  language: 'en' | 'kn' | 'hi'
+  language: "en" | "kn" | "hi",
 ): { isWakePhrase: boolean; cleanedText: string } {
   const wakePhrases: Record<string, RegExp> = {
     en: /\b(hey|hi|ok|hello)?\s*drishti\b/i,
@@ -39,19 +39,21 @@ export function detectWakePhrase(
   const regex = wakePhrases[language] ?? /\b(hey|hi|ok|hello)?\s*drishti\b/i;
   const match = regex.exec(normalized);
   if (match) {
-    const cleanedText = normalized.replace(match[0], '').trim();
+    const cleanedText = normalized.replace(match[0], "").trim();
     return { isWakePhrase: true, cleanedText };
   }
   return { isWakePhrase: false, cleanedText: normalized };
 }
 
-export function useSpeechRecognition(defaultLanguage: 'en' | 'kn' | 'hi' = 'en') {
+export function useSpeechRecognition(
+  defaultLanguage: "en" | "kn" | "hi" = "en",
+) {
   const recognitionRef = useRef<WebSpeechRecognition | null>(null);
   const onResultCallbackRef = useRef<((text: string) => void) | null>(null);
   const [isListening, setIsListening] = useState(false);
-  const [transcript, setTranscript] = useState('');
+  const [transcript, setTranscript] = useState("");
   const [transcripts, setTranscripts] = useState<string[]>([]);
-  const [micPermission, setMicPermission] = useState<MicPermission>('default');
+  const [micPermission, setMicPermission] = useState<MicPermission>("default");
   const [error, setError] = useState<string | null>(null);
 
   const _setOnResult = useCallback((cb: (text: string) => void) => {
@@ -60,7 +62,14 @@ export function useSpeechRecognition(defaultLanguage: 'en' | 'kn' | 'hi' = 'en')
 
   const stopListening = useCallback(() => {
     try {
-      recognitionRef.current?.stop();
+      const old = recognitionRef.current;
+      recognitionRef.current = null;
+      if (old) {
+        old.onend = null;
+        old.onresult = null;
+        old.onerror = null;
+        old.stop();
+      }
     } catch {
       // ignore
     }
@@ -74,7 +83,7 @@ export function useSpeechRecognition(defaultLanguage: 'en' | 'kn' | 'hi' = 'en')
         (window as any).webkitSpeechRecognition;
 
       if (!Ctor) {
-        setError('Speech recognition not supported in this browser.');
+        setError("Speech recognition not supported in this browser.");
         setIsListening(false);
         return;
       }
@@ -89,14 +98,14 @@ export function useSpeechRecognition(defaultLanguage: 'en' | 'kn' | 'hi' = 'en')
       rec.continuous = continuous;
       rec.interimResults = true;
       rec.maxAlternatives = 1;
-      rec.lang = lang === 'kn' ? 'kn-IN' : lang === 'hi' ? 'hi-IN' : 'en-IN';
+      rec.lang = lang === "kn" ? "kn-IN" : lang === "hi" ? "hi-IN" : "en-IN";
       recognitionRef.current = rec;
 
       rec.onresult = (event: any) => {
-        let finalStr = '';
-        let interimStr = '';
+        let finalStr = "";
+        let interimStr = "";
         for (let i = event.resultIndex; i < event.results.length; i++) {
-          const text = event.results[i][0]?.transcript || '';
+          const text = event.results[i][0]?.transcript || "";
           if (event.results[i].isFinal) {
             finalStr += `${text} `;
           } else {
@@ -112,13 +121,16 @@ export function useSpeechRecognition(defaultLanguage: 'en' | 'kn' | 'hi' = 'en')
         }
       };
 
+      let restart = continuous;
       rec.onerror = (event: any) => {
-        const code = event?.error || 'unknown';
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setMicPermission('denied');
-          setError('Microphone permission denied.');
-        } else if (code === 'no-speech') {
-          setError('No speech detected.');
+        const code = event?.error || "unknown";
+        if (code !== "no-speech") restart = false;
+        if (code === "no-speech" && restart) return;
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          setMicPermission("denied");
+          setError("Microphone permission denied.");
+        } else if (code === "no-speech") {
+          setError("No speech detected.");
         } else {
           setError(`Speech recognition error: ${code}`);
         }
@@ -126,20 +138,31 @@ export function useSpeechRecognition(defaultLanguage: 'en' | 'kn' | 'hi' = 'en')
       };
 
       rec.onend = () => {
+        if (recognitionRef.current !== rec) return;
         setIsListening(false);
+        if (restart)
+          setTimeout(() => {
+            if (recognitionRef.current !== rec) return;
+            try {
+              rec.start();
+              setIsListening(true);
+            } catch {
+              setError("Microphone stopped. Restart the assistant.");
+            }
+          }, 300);
       };
 
       try {
         setError(null);
-        setMicPermission('granted');
+        setMicPermission("granted");
         setIsListening(true);
         rec.start();
       } catch {
-        setError('Failed to start listening.');
+        setError("Failed to start listening.");
         setIsListening(false);
       }
     },
-    [defaultLanguage]
+    [defaultLanguage],
   );
 
   const toggleListening = useCallback(() => {
@@ -148,7 +171,7 @@ export function useSpeechRecognition(defaultLanguage: 'en' | 'kn' | 'hi' = 'en')
   }, [defaultLanguage, isListening, startListening, stopListening]);
 
   const getLastTranscript = useCallback(() => {
-    return transcripts[transcripts.length - 1] || transcript || '';
+    return transcripts[transcripts.length - 1] || transcript || "";
   }, [transcript, transcripts]);
 
   return {

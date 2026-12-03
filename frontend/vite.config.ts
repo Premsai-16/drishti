@@ -1,13 +1,48 @@
 import { defineConfig } from "vite";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
 
-// https://vite.dev/config/
+const runtimeFiles = [
+  "ort.wasm.min.mjs",
+  "ort-wasm-simd-threaded.mjs",
+  "ort-wasm-simd-threaded.wasm",
+];
+const runtimeFile = (name: string) =>
+  readFileSync(
+    fileURLToPath(
+      new URL("../node_modules/onnxruntime-web/dist/" + name, import.meta.url),
+    ),
+  );
 export default defineConfig({
   envDir: "..",
   build: { outDir: "../dist", emptyOutDir: true },
+  worker: { format: "es" },
   plugins: [
+    {
+      name: "local-currency-runtime",
+      configureServer(server) {
+        server.middlewares.use("/vision/inr", (req, res, next) => {
+          const file = req.url?.slice(1);
+          if (!runtimeFiles.includes(file || "")) return next();
+          res.setHeader(
+            "Content-Type",
+            file!.endsWith(".wasm") ? "application/wasm" : "text/javascript",
+          );
+          res.end(runtimeFile(file!));
+        });
+      },
+      generateBundle() {
+        for (const file of runtimeFiles)
+          this.emitFile({
+            type: "asset",
+            fileName: "vision/inr/" + file,
+            source: runtimeFile(file),
+          });
+      },
+    },
     react(),
     tailwindcss(),
     VitePWA({
@@ -18,7 +53,7 @@ export default defineConfig({
           {
             urlPattern: /\/vision\//,
             handler: "StaleWhileRevalidate",
-            options: { cacheName: "drishti-vision-v1" },
+            options: { cacheName: "drishti-vision-v2" },
           },
         ],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,

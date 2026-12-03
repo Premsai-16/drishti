@@ -47,3 +47,27 @@ describe("camera tracking", () => {
     expect(update([item(15, 35)], 100, 100)[0]?.id).not.toBe(a.id);
   });
 });
+
+import { noteGate } from "../frontend/src/capture";
+import { labelField, speechLines } from "../frontend/src/reading";
+it("confirms a note twice and waits for removal before recounting", () => {
+  const accept = noteGate();
+  expect(["50", "50", null, "50", null, null, "50", "50"].map(accept)).toEqual([
+    null,
+    "50",
+    null,
+    null,
+    null,
+    null,
+    null,
+    "50",
+  ]);
+});
+it("preserves decimal prices and dotted dates during spoken reading", () => {
+  expect(speechLines("Price ₹19.50.\nExpiry 12.2027")).toEqual([
+    "Price ₹19.50.",
+    "Expiry 12.2027",
+  ]);
+  expect(labelField("MRP ₹19.50", "price")).toBe("MRP ₹19.50");
+  expect(labelField("Expiry 12.2027", "expiry")).toBe("Expiry 12.2027");
+});

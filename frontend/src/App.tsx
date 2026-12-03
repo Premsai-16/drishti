@@ -15,12 +15,22 @@ import {
   CircleStop,
   ChevronRight,
 } from "lucide-react";
-import { describe, readFrame, phrase, type Lang, type Mode } from "./vision";
+import {
+  readBankPrint,
+  describe,
+  readFrame,
+  phrase,
+  type Lang,
+  type Mode,
+} from "./vision";
 import { useSpeechRecognition } from "./hooks/useSpeechRecognition";
 
 import { Contacts } from "./components/Contacts";
 import { obstacleTracker, type Track } from "./tracking";
 
+import { offlineTools } from "./offline";
+import { speechLines, labelField, type LabelField } from "./reading";
+import { noteGate, steadyFrame, exposureHint } from "./capture";
 const modes = [
   {
     id: "scene",
@@ -73,7 +83,10 @@ const readers = [
   },
 ] as const;
 function App() {
-  const [lang, setLang] = useState<Lang>("en");
+  const [lang, setLang] = useState<Lang>(() => {
+    const l = localStorage.getItem("drishti.language");
+    return l === "hi" || l === "kn" ? l : "en";
+  });
   const tr = (en: string, hi: string, kn: string) => phrase(lang, en, hi, kn);
   const idx = ({ en: 0, hi: 1, kn: 2 } as const)[lang];
   const [live, setLive] = useState(false),
@@ -96,20 +109,54 @@ function App() {
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const selectedDevice = useRef("");
   const recognition = useSpeechRecognition(lang);
+  const [assistant, setAssistant] = useState(false);
+  const [counting, setCounting] = useState(false);
+  const ledger = useRef<number[]>([]),
+    target = useRef(""),
+    lastWords = useRef(""),
+    line = useRef(0);
+  const rate = useRef(Number(localStorage.getItem("drishti.rate")) || 1);
+  const vibrate = useRef(localStorage.getItem("drishti.vibration") === "true");
+  const brief = useRef(localStorage.getItem("drishti.brief") === "true");
+  const lastUtterance = useRef("");
+  const savedReading = useRef(""),
+    savedPrice = useRef("");
+  const banknotePresence = useRef(noteGate());
+  const pendingAction = useRef<{ mode: Mode; field?: LabelField } | null>(null);
+  const runLatest = useRef<(mode: Mode, field?: LabelField) => Promise<void>>(
+    async () => {},
+  );
+
   const speech = (text: string) => {
     if (audio.current && window.speechSynthesis) {
       speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = lang + "-IN";
-      speechSynthesis.speak(u);
+      speechSynthesis.resume();
+      lastUtterance.current = text;
+      const parts = speechLines(text);
+      for (const [i, part] of parts.entries()) {
+        const u = new SpeechSynthesisUtterance(part.trim());
+        u.onstart = () => {
+          if (text === lastWords.current) line.current = i;
+        };
+        u.rate = rate.current;
+        u.lang = lang + "-IN";
+        speechSynthesis.speak(u);
+      }
     }
   };
   const report = (text: string) => {
+    lastWords.current = text;
+    line.current = 0;
     setMessage(text);
     speech(text);
   };
   function stop() {
+    pendingAction.current = null;
+    banknotePresence.current = noteGate();
     epoch.current++;
+    setAssistant(false);
+    setCounting(false);
+    target.current = "";
     recognition.stopListening();
     stream.current?.getTracks().forEach((t) => t.stop());
     stream.current = null;
@@ -132,6 +179,7 @@ function App() {
   );
   useEffect(() => {
     document.documentElement.lang = lang;
+    localStorage.setItem("drishti.language", lang);
   }, [lang]);
   async function start(token: number) {
     if (
@@ -202,8 +250,11 @@ function App() {
     c.getContext("2d")!.drawImage(v, 0, 0);
     return c;
   }
-  async function run(action: Mode | "camera") {
-    if (locked.current) return;
+  async function run(action: Mode | "camera", field?: LabelField) {
+    if (locked.current) {
+      if (action !== "camera") pendingAction.current = { mode: action, field };
+      return;
+    }
     if (action === "guardian" && guardian) {
       epoch.current++;
       setTracks([]);
@@ -222,10 +273,23 @@ function App() {
       await start(token);
       if (token !== epoch.current) return;
       if (action === "camera") {
-        setMessage("");
+        report(
+          tr(
+            "Camera ready. Show a note or say read this.",
+            "कैमरा तैयार है। नोट दिखाएँ या पढ़ें कहें।",
+            "ಕ್ಯಾಮೆರಾ ಸಿದ್ಧ. ನೋಟು ತೋರಿಸಿ ಅಥವಾ ಓದಿ ಎಂದು ಹೇಳಿ.",
+          ),
+        );
         return;
       }
-      if (action === "guardian") setGuardian(true);
+      if (action === "guardian") {
+        setGuardian(true);
+        report(
+          target.current
+            ? tr("Finding ", "खोज रहे हैं ", "ಹುಡುಕಲಾಗುತ್ತಿದೆ ") + target.current
+            : tr("Obstacle alerts on.", "बाधा चेतावनी चालू।", "ಅಡಚಣೆ ಎಚ್ಚರಿಕೆ ಆನ್."),
+        );
+      }
       const track = obstacleTracker();
       let previous = "",
         last = 0;
@@ -241,26 +305,36 @@ function App() {
                 )
               : tr("Analyzing frame…", "चित्र की जाँच…", "ಚಿತ್ರ ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ…"),
           );
-        const c = frame();
+        const c =
+          action === "guardian" || action === "scene"
+            ? frame()
+            : await steadyFrame(frame, () => token === epoch.current);
+        if (token !== epoch.current) break;
         let growingAhead = false;
         let result =
           action === "scene" || action === "guardian"
-            ? await describe(c, lang, action === "guardian", (objects) => {
-                if (action === "guardian" && token === epoch.current) {
-                  const seen = track(objects, c.width, c.height);
-                  setTracks(seen);
-                  growingAhead = seen.some(
-                    (t) =>
-                      t.approaching &&
-                      t.w * t.h > 0.1 &&
-                      t.x + t.w > 0.4 &&
-                      t.x < 0.6,
-                  );
-                }
-              })
+            ? await describe(
+                c,
+                lang,
+                action === "guardian",
+                action === "guardian" ? target.current : undefined,
+                (objects) => {
+                  if (action === "guardian" && token === epoch.current) {
+                    const seen = track(objects, c.width, c.height);
+                    setTracks(seen);
+                    growingAhead = seen.some(
+                      (t) =>
+                        t.approaching &&
+                        t.w * t.h > 0.1 &&
+                        t.x + t.w > 0.4 &&
+                        t.x < 0.6,
+                    );
+                  }
+                },
+              )
             : await readFrame(c, action, lang);
         if (token !== epoch.current) break;
-        if (growingAhead)
+        if (growingAhead && !target.current && !brief.current)
           result += tr(
             ". An object ahead is taking up more of the view.",
             ". सामने की वस्तु बड़ी दिख रही है।",
@@ -300,6 +374,23 @@ function App() {
           }
           if (token !== epoch.current) break;
         }
+        if (
+          action !== "guardian" &&
+          action !== "scene" &&
+          action !== "currency"
+        ) {
+          const price = labelField(result, "price");
+          if (price) savedPrice.current = price;
+          savedReading.current = result;
+          if (field)
+            result =
+              labelField(result, field) ||
+              tr(
+                "I could not read that field. Bring the label closer.",
+                "यह जानकारी स्पष्ट नहीं है। लेबल पास लाएँ।",
+                "ಆ ವಿವರ ಸ್ಪಷ್ಟವಾಗಿಲ್ಲ. ಲೇಬಲ್ ಹತ್ತಿರ ತೋರಿಸಿ.",
+              );
+        }
         const text =
           result ||
           (action === "scene"
@@ -315,10 +406,12 @@ function App() {
             Date.now() - last > 9000)
         ) {
           const output =
-            action === "guardian"
+            action === "guardian" && !target.current
               ? tr("Possible obstacle. ", "संभावित बाधा। ", "ಅಡಚಣೆ ಇರಬಹುದು. ") +
                 text
               : text;
+          if (action === "guardian" && vibrate.current)
+            navigator.vibrate?.(100);
           report(output);
           setHistory((h) =>
             [
@@ -339,6 +432,7 @@ function App() {
         }
         if (!text) previous = "";
         if (action === "guardian") {
+          if (pendingAction.current) break;
           if (locked.current === token) locked.current = 0;
           setBusy(false);
           await new Promise((r) => setTimeout(r, 180));
@@ -366,41 +460,396 @@ function App() {
     } finally {
       if (locked.current === token) locked.current = 0;
       if (token === epoch.current) setBusy(false);
+      const next = pendingAction.current;
+      if (next && !locked.current) {
+        pendingAction.current = null;
+        void runLatest.current(next.mode, next.field);
+      }
     }
   }
+  useEffect(() => {
+    runLatest.current = run;
+  });
+  async function offlineReport(prepare = false) {
+    try {
+      if (prepare)
+        setMessage(
+          tr(
+            "Downloading camera tools…",
+            "कैमरा उपकरण डाउनलोड हो रहे हैं…",
+            "ಕ್ಯಾಮೆರಾ ಸಾಧನಗಳನ್ನು ಡೌನ್‌ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ…",
+          ),
+        );
+      const ready = await offlineTools(lang, prepare);
+      const status = (ok: boolean) =>
+        ok ? tr("ready", "तैयार", "ಸಿದ್ಧ") : tr("unavailable", "अनुपलब्ध", "ಲಭ್ಯವಿಲ್ಲ");
+      report(
+        [
+          tr("Banknotes", "नोट", "ನೋಟು") + " " + status(ready.notes),
+          tr("Objects", "वस्तुएँ", "ವಸ್ತುಗಳು") + " " + status(ready.objects),
+          tr("Text", "पाठ", "ಪಠ್ಯ") + " " + status(ready.text),
+          tr(
+            "Offline voice commands depend on your browser.",
+            "ऑफ़लाइन आवाज़ आपके ब्राउज़र पर निर्भर है।",
+            "ಆಫ್‌ಲೈನ್ ಧ್ವನಿ ಆದೇಶಗಳು ಬ್ರೌಸರ್ ಮೇಲೆ ಅವಲಂಬಿತ.",
+          ),
+        ].join(". "),
+      );
+    } catch {
+      report(
+        tr(
+          "Offline download unavailable. Check storage and connection.",
+          "डाउनलोड नहीं हुआ। संग्रह और इंटरनेट जाँचें।",
+          "ಡೌನ್‌ಲೋಡ್ ಆಗಲಿಲ್ಲ. ಸಂಗ್ರಹ ಮತ್ತು ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿ.",
+        ),
+      );
+    }
+  }
+  useEffect(() => {
+    if (!live || busy || guardian) return;
+    let cancelled = false,
+      timer: ReturnType<typeof setTimeout>;
+    const accept = banknotePresence.current;
+    let poorFrames = 0,
+      previousHint = "";
+    const worker =
+      typeof OffscreenCanvas !== "undefined" &&
+      typeof createImageBitmap === "function"
+        ? new Worker(new URL("./note.worker.ts", import.meta.url), {
+            type: "module",
+          })
+        : null;
+    async function detectNote() {
+      const c = frame();
+      if (!worker) return (await import("./banknotes")).matchNote(c);
+      const image = await createImageBitmap(c);
+      if (cancelled) {
+        image.close();
+        return null;
+      }
+      return new Promise<string | null>((resolve, reject) => {
+        worker.onmessage = (e) =>
+          e.data.print
+            ? readBankPrint(e.data.print, lang).then(resolve, reject)
+            : e.data.error
+              ? reject(Error("Note scan failed"))
+              : resolve(e.data.amount);
+        worker.onerror = reject;
+        worker.postMessage(image, [image]);
+      });
+    }
+    async function scan() {
+      try {
+        if (cancelled || locked.current) return;
+        const amount = await detectNote();
+        if (cancelled || locked.current) return;
+        if (!amount) {
+          const hint = exposureHint(frame());
+          poorFrames = hint && hint === previousHint ? poorFrames + 1 : 0;
+          previousHint = hint || "";
+          if (poorFrames === 4 && !window.speechSynthesis?.speaking)
+            report(
+              hint === "dark"
+                ? tr(
+                    "More light needed.",
+                    "ज़्यादा रोशनी चाहिए।",
+                    "ಹೆಚ್ಚಿನ ಬೆಳಕು ಬೇಕು.",
+                  )
+                : hint === "bright"
+                  ? tr(
+                      "Tilt the camera away from the light.",
+                      "कैमरा रोशनी से दूर घुमाएँ।",
+                      "ಕ್ಯಾಮೆರಾವನ್ನು ಬೆಳಕಿನಿಂದ ದೂರ ತಿರುಗಿಸಿ.",
+                    )
+                  : tr(
+                      "Hold the camera steady.",
+                      "कैमरा स्थिर रखें।",
+                      "ಕ್ಯಾಮೆರಾವನ್ನು ಸ್ಥಿರವಾಗಿ ಹಿಡಿಯಿರಿ.",
+                    ),
+            );
+        } else {
+          poorFrames = 0;
+          previousHint = "";
+        }
+        const value = accept(amount);
+        if (value) {
+          if (counting) ledger.current.push(Number(value));
+          const summary =
+            value +
+            tr(" rupees", " रुपये", " ರೂಪಾಯಿ") +
+            (counting
+              ? tr(". Total ", ". कुल ", ". ಒಟ್ಟು ") +
+                ledger.current.reduce((a, b) => a + b, 0)
+              : "");
+          report(summary);
+          setHistory((h) =>
+            [
+              {
+                title: modes[2].name[idx],
+                text: summary,
+                time: new Date().toLocaleTimeString(lang),
+              },
+              ...h,
+            ].slice(0, 8),
+          );
+        }
+      } catch {
+        if (!cancelled && previousHint !== "error") {
+          previousHint = "error";
+          report(
+            tr(
+              "Automatic scanning interrupted. Check the camera.",
+              "कैमरा जाँचें।",
+              "ಕ್ಯಾಮೆರಾ ಪರಿಶೀಲಿಸಿ.",
+            ),
+          );
+        }
+      } finally {
+        if (!cancelled) timer = setTimeout(scan, 700);
+      }
+    }
+    timer = setTimeout(scan, 450);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      worker?.terminate();
+    };
+  }, [live, busy, guardian, counting, lang]);
   function voice() {
-    setMessage("");
-    if (recognition.listening) {
+    if (assistant) {
       recognition.stopListening();
+      setAssistant(false);
       return;
     }
-    window.speechSynthesis?.cancel();
-    recognition._setOnResult((text) => {
-      if (/stop|बंद|ನಿಲ್ಲಿಸು/i.test(text)) {
+    setAssistant(true);
+    recognition.startListening(lang, true);
+    if (!live) void run("camera");
+  }
+  useEffect(() => {
+    if (assistant && recognition.error) {
+      setAssistant(false);
+      report(recognition.error);
+    }
+  }, [assistant, recognition.error]);
+  useEffect(() => {
+    recognition._setOnResult((raw) => {
+      const text = raw.toLowerCase().trim();
+      if (
+        window.speechSynthesis?.speaking &&
+        lastUtterance.current.toLowerCase().includes(text)
+      )
+        return;
+      if (/stop talking|stop speaking|quiet|चुप|ಮೌನ/.test(text)) {
+        window.speechSynthesis?.cancel();
+        return;
+      }
+      if (/stop camera|end session|कैमरा बंद|ಕ್ಯಾಮೆರಾ ನಿಲ್ಲಿಸು/.test(text)) {
         stop();
         return;
       }
-      const labelMode = /medicine|दवा|ಔಷಧ/i.test(text)
-        ? "medicine"
-        : /nutrition|food label|खाद्य|ಆಹಾರ/i.test(text)
-          ? "nutrition"
-          : /shopping|price|मूल्य|ಬೆಲೆ/i.test(text)
-            ? "shopping"
-            : /document|दस्तावेज़|ದಾಖಲೆ/i.test(text)
-              ? "document"
-              : null;
+      if (/stop|बंद|ನಿಲ್ಲಿಸು/.test(text) && !/vibration|कंपन|ಕಂಪನ/.test(text)) {
+        pendingAction.current = null;
+        target.current = "";
+        epoch.current++;
+        setGuardian(false);
+        setTracks([]);
+        setBusy(false);
+        setCounting(false);
+        report(
+          tr(
+            "Automatic note scanning.",
+            "नोट पहचान चालू।",
+            "ನೋಟು ಗುರುತಿಸುವಿಕೆ ಆನ್.",
+          ),
+        );
+        return;
+      }
+      if (/pause|विराम|ವಿರಾಮ/.test(text)) {
+        window.speechSynthesis?.pause();
+        return;
+      }
+      if (/continue|resume|जारी|ಮುಂದುವರಿ/.test(text)) {
+        window.speechSynthesis?.resume();
+        return;
+      }
+      if (/repeat.*line|next line|अगली पंक्ति|ಮುಂದಿನ ಸಾಲು/.test(text)) {
+        const lines = speechLines(lastWords.current);
+        if (!/repeat/.test(text))
+          line.current = Math.min(line.current + 1, lines.length - 1);
+        speech(lines[line.current] || lastWords.current);
+        return;
+      }
+      if (/last price|last sign|पिछला मूल्य|ಹಿಂದಿನ ಬೆಲೆ/.test(text)) {
+        speech(
+          (/price|मूल्य|ಬೆಲೆ/.test(text)
+            ? savedPrice.current
+            : savedReading.current) ||
+            tr("No recent reading.", "कोई हालिया पठन नहीं।", "ಇತ್ತೀಚಿನ ಓದು ಇಲ್ಲ."),
+        );
+        return;
+      }
+      if (/repeat|दोहरा|ಮತ್ತೆ/.test(text)) {
+        speech(lastWords.current);
+        return;
+      }
+      if (/count cash|गिनो|ಎಣಿಸು/.test(text)) {
+        if (counting) return;
+        banknotePresence.current = noteGate();
+        ledger.current = [];
+        setCounting(true);
+        if (guardian) void run("guardian");
+        report(
+          tr(
+            "Show one note at a time.",
+            "एक समय में एक नोट दिखाएँ।",
+            "ಒಂದೊಂದೇ ನೋಟು ತೋರಿಸಿ.",
+          ),
+        );
+        return;
+      }
+      if (/undo|वापस|ರದ್ದು/.test(text)) {
+        ledger.current.pop();
+        report(
+          tr("Total ", "कुल ", "ಒಟ್ಟು ") +
+            ledger.current.reduce((a, b) => a + b, 0),
+        );
+        return;
+      }
+      if (/faster|slower|तेज़|धीरे|ವೇಗ|ನಿಧಾನ/.test(text)) {
+        rate.current = /slower|धीरे|ನಿಧಾನ/.test(text) ? 0.8 : 1.25;
+        localStorage.setItem("drishti.rate", String(rate.current));
+        report(tr("Speed updated.", "गति बदली।", "ವೇಗ ಬದಲಾಯಿತು."));
+        return;
+      }
+      if (/find|खोज|ಹುಡುಕ/.test(text)) {
+        const label = /chair|कुर्सी|ಕುರ್ಚಿ/.test(text)
+          ? "chair"
+          : /bottle|बोतल|ಬಾಟಲಿ/.test(text)
+            ? "bottle"
+            : /person|व्यक्ति|ವ್ಯಕ್ತಿ/.test(text)
+              ? "person"
+              : /book|किताब|ಪುಸ್ತಕ/.test(text)
+                ? "book"
+                : null;
+        if (label) {
+          target.current = label;
+          if (!guardian) void run("guardian");
+          else report(tr("Finding ", "खोज रहे हैं ", "ಹುಡುಕಲಾಗುತ್ತಿದೆ ") + label);
+        } else
+          report(
+            tr(
+              "Try find my chair, bottle, book or a person.",
+              "कुर्सी, बोतल या किताब खोजें।",
+              "ಕುರ್ಚಿ, ಬಾಟಲಿ ಅಥವಾ ಪುಸ್ತಕ ಹುಡುಕಿ.",
+            ),
+          );
+        return;
+      }
+      if (/what mode|current mode|कौन सा मोड|ಸ್ಥಿತಿ/.test(text)) {
+        speech(
+          guardian
+            ? tr("Obstacle detection", "बाधा पहचान", "ಅಡಚಣೆ ಗುರುತಿಸುವಿಕೆ")
+            : counting
+              ? tr("Cash counting", "नोट गिनना", "ನೋಟು ಎಣಿಕೆ")
+              : tr("Automatic note scanning", "नोट पहचान", "ನೋಟು ಗುರುತಿಸುವಿಕೆ"),
+        );
+        return;
+      }
+      if (/save (this|result)|सहेजें|ಉಳಿಸಿ/.test(text)) {
+        if (lastWords.current) {
+          localStorage.setItem("drishti.saved", lastWords.current);
+          speech(tr("Result saved.", "परिणाम सहेजा गया।", "ಫಲಿತಾಂಶ ಉಳಿಸಲಾಗಿದೆ."));
+        }
+        return;
+      }
+      if (/saved result|सहेजा परिणाम|ಉಳಿಸಿದ ಫಲಿತಾಂಶ/.test(text)) {
+        speech(
+          localStorage.getItem("drishti.saved") ||
+            tr("No saved result.", "कोई सहेजा परिणाम नहीं।", "ಉಳಿಸಿದ ಫಲಿತಾಂಶ ಇಲ್ಲ."),
+        );
+        return;
+      }
+      if (
+        /language|भाषा|ಭಾಷೆ/.test(text) ||
+        /switch to (english|hindi|kannada)/.test(text)
+      ) {
+        const language = /kannada|कन्नड़|ಕನ್ನಡ/.test(text)
+          ? "kn"
+          : /hindi|हिन्दी|हिंदी|ಹಿಂದಿ/.test(text)
+            ? "hi"
+            : "en";
+        setLang(language);
+        recognition.stopListening();
+        recognition.startListening(language, true);
+        return;
+      }
+      if (/vibration|कंपन|ಕಂಪನ/.test(text)) {
+        vibrate.current = !/off|बंद|ಬೇಡ/.test(text);
+        localStorage.setItem("drishti.vibration", String(vibrate.current));
+        speech(
+          vibrate.current
+            ? tr("Vibration on", "कंपन चालू", "ಕಂಪನ ಆನ್")
+            : tr("Vibration off", "कंपन बंद", "ಕಂಪನ ಆಫ್"),
+        );
+        return;
+      }
+      if (/brief|detailed alerts|संक्षिप्त|ಸಂಕ್ಷಿಪ್ತ/.test(text)) {
+        brief.current = !/detailed/.test(text);
+        localStorage.setItem("drishti.brief", String(brief.current));
+        speech(
+          brief.current
+            ? tr("Brief alerts", "संक्षिप्त चेतावनी", "ಸಂಕ್ಷಿಪ್ತ ಎಚ್ಚರಿಕೆ")
+            : tr("Detailed alerts", "विस्तृत चेतावनी", "ವಿವರವಾದ ಎಚ್ಚರಿಕೆ"),
+        );
+        return;
+      }
+      if (/offline|ऑफलाइन|ಆಫ್‌ಲೈನ್/.test(text)) {
+        void offlineReport(/prepare|download|तैयार|ಸಿದ್ಧ/.test(text));
+        return;
+      }
+      if (/help|what can i say|सहायता|ಸಹಾಯ/.test(text)) {
+        speech(
+          tr(
+            "Say read this, open live detection, find my chair, count cash, or repeat.",
+            "पढ़ें, बाधा पहचान, कुर्सी खोजें या दोहराएँ कहें।",
+            "ಓದಿ, ಅಡಚಣೆ ಗುರುತಿಸಿ, ಕುರ್ಚಿ ಹುಡುಕಿ ಅಥವಾ ಮತ್ತೆ ಹೇಳಿ.",
+          ),
+        );
+        return;
+      }
+      const field = /expiry|expiration|समाप्ति|ಮುಕ್ತಾಯ/.test(text)
+        ? "expiry"
+        : /printed price|what.*price|कीमत|ಬೆಲೆ/.test(text)
+          ? "price"
+          : null;
+      const labelMode = field
+        ? "shopping"
+        : /medicine|दवा|ಔಷಧ/i.test(text)
+          ? "medicine"
+          : /nutrition|food label|खाद्य|ಆಹಾರ/i.test(text)
+            ? "nutrition"
+            : /shopping|price|मूल्य|ಬೆಲೆ/i.test(text)
+              ? "shopping"
+              : /document|दस्तावेज़|ದಾಖಲೆ/i.test(text)
+                ? "document"
+                : null;
       const action =
         labelMode ??
         (/note|currency|rupee|नोट|रुपय|ನೋಟು|ರೂಪಾಯಿ/i.test(text)
           ? "currency"
           : /read|text|पढ़|पढ़|ಓದ/i.test(text)
             ? "read"
-            : /obstacle|alert|guardian|बाधा|ಅಡಚಣೆ/i.test(text)
+            : /live detection|obstacle|alert|guardian|बाधा|ಅಡಚಣೆ/i.test(text)
               ? "guardian"
               : /scene|describe|around|see|दृश्य|आसपास|ದೃಶ್ಯ|ಸುತ್ತ/i.test(text)
                 ? "scene"
                 : null);
-      if (action) void run(action);
+      if (action === "guardian") target.current = "";
+      if (action === "guardian" && guardian) {
+        report(tr("Obstacle alerts on.", "बाधा चेतावनी चालू।", "ಅಡಚಣೆ ಎಚ್ಚರಿಕೆ ಆನ್."));
+        return;
+      }
+      if (action) void run(action, field ?? undefined);
       else
         report(
           tr(
@@ -410,13 +859,13 @@ function App() {
           ),
         );
     });
-    recognition.startListening(lang);
-  }
+  });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.key === "Escape") {
         recognition.stopListening();
+        setAssistant(false);
         window.speechSynthesis?.cancel();
       }
       if (e.code === "Space" && e.target === document.body && !busy) {
@@ -451,6 +900,7 @@ function App() {
                 recognition.stopListening();
                 setMessage("");
                 setLang(e.target.value as Lang);
+                if (assistant) recognition.startListening(e.target.value, true);
               }}
             >
               <option value="en">English</option>
@@ -573,23 +1023,33 @@ function App() {
               <button
                 className="primary"
                 disabled={!live && busy}
-                onClick={() => (live ? stop() : void run("camera"))}
+                onClick={() => (live ? stop() : voice())}
               >
                 {live ? <CircleStop /> : <Camera />}
                 {live
                   ? tr("Stop camera", "कैमरा रोकें", "ಕ್ಯಾಮೆರಾ ನಿಲ್ಲಿಸಿ")
-                  : tr("Start camera", "कैमरा चालू करें", "ಕ್ಯಾಮೆರಾ ಆರಂಭಿಸಿ")}
+                  : tr(
+                      "Start hands-free assistant",
+                      "कैमरा चालू करें",
+                      "ಕ್ಯಾಮೆರಾ ಆರಂಭಿಸಿ",
+                    )}
               </button>
-              <button disabled={busy} onClick={voice}>
+              <button aria-pressed={assistant} onClick={voice}>
                 <Mic />
-                {recognition.listening
-                  ? tr("Listening…", "सुन रहा है…", "ಕೇಳುತ್ತಿದೆ…")
+                {assistant
+                  ? recognition.listening
+                    ? tr("Listening", "सुन रहा है", "ಕೇಳುತ್ತಿದೆ")
+                    : tr(
+                        "Reconnecting microphone",
+                        "माइक्रोफ़ोन फिर जुड़ रहा है",
+                        "ಮೈಕ್ರೊಫೋನ್ ಮರುಸಂಪರ್ಕ",
+                      )
                   : tr("Voice command", "आवाज़ से चलाएँ", "ಧ್ವನಿ ಆದೇಶ")}
               </button>
             </div>
             <p className="hint">
               {tr(
-                "Try saying “describe scene” or “read text”.",
+                "Show a note, or say “open live detection”, “read this”, or “what can I say?”",
                 "“दृश्य बताएँ” या “पढ़ें” बोलें।",
                 "“ದೃಶ್ಯ ವಿವರಿಸಿ” ಅಥವಾ “ಓದಿ” ಎಂದು ಹೇಳಿ.",
               )}
@@ -712,6 +1172,25 @@ function App() {
         >
           {tr("Compact wearable layout", "कॉम्पैक्ट लेआउट", "ಸಣ್ಣ ಪರದೆ ವಿನ್ಯಾಸ")}
         </button>
+        <details className="panel extra">
+          <summary>
+            {tr("Assistant commands", "सहायक आदेश", "ಸಹಾಯಕ ಆದೇಶಗಳು")}
+          </summary>
+          <p className="feedback">
+            {tr(
+              "Try “count cash”, “undo last note”, “find my chair”, “repeat”, “pause”, “continue”, “slower”, “brief alerts”, “vibration on”, “save this result”, or “saved result”.",
+              "नोट गिनो, कुर्सी खोजें, दोहराएँ, धीरे या सहेजें कहें।",
+              "ನೋಟು ಎಣಿಸು, ಕುರ್ಚಿ ಹುಡುಕಿ, ಮತ್ತೆ, ನಿಧಾನ ಅಥವಾ ಉಳಿಸಿ ಎಂದು ಹೇಳಿ.",
+            )}
+          </p>
+          <button onClick={() => void offlineReport(true)}>
+            {tr(
+              "Prepare offline camera tools",
+              "ऑफ़लाइन कैमरा तैयार करें",
+              "ಆಫ್‌ಲೈನ್ ಕ್ಯಾಮೆರಾ ಸಿದ್ಧಪಡಿಸಿ",
+            )}
+          </button>
+        </details>
         <footer>
           {tr(
             "Obstacle alerts use apparent object size. Keep using your usual mobility aid.",
