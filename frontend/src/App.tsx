@@ -100,6 +100,7 @@ function App() {
     { title: string; text: string; time: string }[]
   >([]);
   const [largeText, setLargeText] = useState(() => localStorage.getItem("drishti.largeText") === "true");
+  const [onlineNotes, setOnlineNotes] = useState(false);
   const [cloud, setCloud] = useState(false);
   const [compact, setCompact] = useState(false);
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -334,7 +335,7 @@ function App() {
                   }
                 },
               )
-            : await readFrame(c, action, lang);
+            : await readFrame(c, action, lang, onlineNotes);
         if (token !== epoch.current) break;
         if (growingAhead && !target.current && !brief.current)
           result += tr(
@@ -525,8 +526,17 @@ function App() {
       }
     }
     async function detectNote() {
-      const c = frame();
-      if (!worker) return (await import("./banknotes")).matchNote(c);
+      const c = await steadyFrame(frame, () => !cancelled && !locked.current);
+      if (cancelled || locked.current) return null;
+      async function localScan() {
+        const { matchNote } = await import("./banknotes");
+        const value = await matchNote(c);
+        if (value || cancelled || typeof createImageBitmap !== "function") return value;
+        const { straightenNote } = await import("./noteCrop");
+        const crop = straightenNote(c);
+        return crop ? readBankPrint(await createImageBitmap(crop), lang) : null;
+      }
+      if (!worker) return localScan();
       const image = await createImageBitmap(c);
       if (cancelled) {
         image.close();
@@ -543,7 +553,7 @@ function App() {
         activeWorker.onerror = () => {
           activeWorker.terminate();
           worker = null;
-          import("./banknotes").then((module) => module.matchNote(c)).then(resolve, reject);
+          localScan().then(resolve, reject);
         };
         activeWorker.postMessage(image, [image]);
       });
@@ -667,6 +677,13 @@ function App() {
         return;
       if (/stop talking|stop speaking|quiet|चुप|ಮೌನ/.test(text)) {
         window.speechSynthesis?.cancel();
+        return;
+      }
+      if (/online notes on|online notes off|ऑनलाइन नोट (चालू|बंद)|ಆನ್‌ಲೈನ್ ನೋಟು (ಆನ್|ಆಫ್)/.test(text)) {
+        const enabled = !/off|बंद|ಆಫ್/.test(text);
+        setOnlineNotes(enabled);
+        report(enabled ? tr("Online second opinion on for requested scans.", "ऑनलाइन जाँच चालू।", "ಆನ್‌ಲೈನ್ ಪರಿಶೀಲನೆ ಆನ್.") :
+          tr("Online second opinion off.", "ऑनलाइन जाँच बंद।", "ಆನ್‌ಲೈನ್ ಪರಿಶೀಲನೆ ಆಫ್."));
         return;
       }
       if (/stop camera|end session|कैमरा बंद|ಕ್ಯಾಮೆರಾ ನಿಲ್ಲಿಸು/.test(text)) {
@@ -1064,7 +1081,7 @@ function App() {
             </div>
             <p className="hint">
               {tr(
-                "Show a note, or say “open live detection”, “read this”, or “what can I say?”",
+                "Hold one note in view. Drishti scans automatically and speaks its value.",
                 "“दृश्य बताएँ” या “पढ़ें” बोलें।",
                 "“ದೃಶ್ಯ ವಿವರಿಸಿ” ಅಥವಾ “ಓದಿ” ಎಂದು ಹೇಳಿ.",
               )}
@@ -1100,10 +1117,13 @@ function App() {
                 </button>
               ))}
             </div>
-            <NotePhoto lang={lang} onResult={text => {
+            <NotePhoto lang={lang} onlineNotes={onlineNotes} onResult={text => {
               report(text);
               setHistory(items => [{ title: modes[2].name[idx], text, time: new Date().toLocaleTimeString(lang) }, ...items].slice(0, 8));
             }} />
+          <label className="cloud"><input type="checkbox" checked={onlineNotes} onChange={e => setOnlineNotes(e.target.checked)} />
+            {tr("Send an unclear note image for an online second opinion when I use Identify note or Scan a note photo.", "नोट पहचानते समय अस्पष्ट तस्वीर की ऑनलाइन जाँच करें।", "ನೋಟು ಗುರುತಿಸುವಾಗ ಅಸ್ಪಷ್ಟ ಚಿತ್ರದ ಆನ್‌ಲೈನ್ ಪರಿಶೀಲನೆ ಮಾಡಿ.")}
+          </label>
           </section>
         </div>
         <section className="cash-strip panel">

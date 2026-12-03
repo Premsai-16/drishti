@@ -37,3 +37,5 @@ Object recognition uses TensorFlow.js COCO-SSD with the lite MobileNet v2 model.
 The banknote scanner checks the geometric distribution and layout of matching features. Ambiguous images can also be checked using the local YOLO and MobileNet ONNX models from [Indian Currency Detector](https://huggingface.co/Rathnavelu/indian-currency-cnn-yolo). Camera focus, cropping and note series affect recognition.
 
 The workspace also accepts a banknote photo without camera permission. Choose **Scan a note photo** for a local reading. The **Cash counter** shows the session total and supports undo. Say “cash total” to hear the amount. Each recognition log entry has a replay control, and **Large text** in camera preferences is remembered on this device.
+
+While the camera workspace is open, the hands-free assistant automatically takes a short burst of frames, selects the sharpest, and compares it with bundled rupee-note designs and models. It speaks after two matching scans. Frames used by automatic scanning stay on the device. For a requested scan of an unclear note, the online second opinion can be enabled under Vision tools or by saying “online notes on”.

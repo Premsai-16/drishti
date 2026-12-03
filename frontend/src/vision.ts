@@ -72,26 +72,66 @@ export function denomination(input: string) {
   return [...amounts][0] ?? null;
 }
 
+const issuer = /reserve\s+bank|bank\s+of\s+india|government\s+of\s+india|भारतीय रिज़?र्व|भारत सरकार|ರಿಸರ್ವ್ ಬ್ಯಾಂಕ್/i;
+const faceValues: Record<string, string> = {
+  one: "1", two: "2", five: "5", ten: "10", twenty: "20", fifty: "50",
+  "one hundred": "100", "two hundred": "200", "five hundred": "500",
+  "one thousand": "1000", "two thousand": "2000",
+};
+export function printedNoteValue(text: string, confidence: number) {
+  const hasIssuer = issuer.test(text);
+  const normalized = text.toLowerCase().replace(/[-\s]+/g, " ");
+  const words = /\b((?:one|two) thousand|(?:one|two|five) hundred|one|two|five|ten|twenty|fifty) rupees?\b/g;
+  const spelled = new Set(Array.from(normalized.matchAll(words), match => faceValues[match[1]!]!));
+  const numeric = denomination(text);
+  if (spelled.size === 1 && confidence >= 35) {
+    const value = [...spelled][0]!;
+    if (!hasIssuer && numeric !== value) return null;
+    return numeric && numeric !== value ? null : value;
+  }
+  return hasIssuer && spelled.size === 0 && confidence >= 50 ? numeric : null;
+}
+
 export async function readBankPrint(bitmap: ImageBitmap, lang: Lang) {
   const c = document.createElement("canvas");
   c.width = bitmap.width * 2;
   c.height = bitmap.height * 2;
   c.getContext("2d")!.drawImage(bitmap, 0, 0, c.width, c.height);
   bitmap.close();
-  const text = (await recognize(c, lang)).text;
-  if (!/reserve\s+bank|bank\s+of\s+india|भारतीय रिज़?र्व/i.test(text))
+  const { text, confidence } = await recognize(c, lang);
+  return printedNoteValue(text, confidence);
+}
+
+async function cloudNote(frame: HTMLCanvasElement, lang: Lang) {
+  try {
+    const response = await fetch((import.meta.env.VITE_API_BASE_URL || "") + "/api/vision", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "currency", image: frame.toDataURL("image/jpeg", 0.85), language: lang }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const details = data.details;
+    if (data.confidence !== "high" || data.needsRetry ||
+        !Array.isArray(details?.notes) || details.notes.length !== 1) return null;
+    const total = String(details.total);
+    const values = String(details.notes[0]).match(/\d+/g);
+    return values?.length === 1 && values[0] === total &&
+      /^(?:1|2|5|10|20|50|100|200|500|1000|2000)$/.test(total) ? total : null;
+  } catch {
     return null;
-  return denomination(text);
+  }
 }
 
 export async function readFrame(
   frame: HTMLCanvasElement,
   mode: Mode,
   lang: Lang,
+  cloudNoteEnabled = false,
 ) {
   if (mode === "currency") {
     const { matchNote } = await import("./banknotes");
-    const amount = await matchNote(frame);
+    const amount = await matchNote(frame).catch(() => null);
     if (amount)
       return phrase(
         lang,
@@ -102,13 +142,23 @@ export async function readFrame(
         "ಇದು " + amount + " ರೂಪಾಯಿಯ ನೋಟು ಎಂದು ಕಾಣುತ್ತದೆ.",
       );
   }
-  const { text, confidence } = await recognize(frame, lang);
+  let input = frame;
+  if (mode === "currency" && frame.width < 1100) {
+    input = document.createElement("canvas");
+    const scale = Math.min(3, 1100 / frame.width);
+    input.width = Math.round(frame.width * scale);
+    input.height = Math.round(frame.height * scale);
+    input.getContext("2d")!.drawImage(frame, 0, 0, input.width, input.height);
+  }
+  const { text, confidence } = await recognize(input, lang);
   if (mode === "currency") {
-    const bankName =
-      /reserve bank|government of india|भारतीय रिज़?र्व|भारत सरकार|ರಿಸರ್ವ್ ಬ್ಯಾಂಕ್/i.test(
-        text,
-      );
-    const amount = bankName && confidence >= 50 && denomination(text);
+    let amount = printedNoteValue(text, confidence);
+    if (!amount && typeof createImageBitmap === "function") {
+      const { straightenNote } = await import("./noteCrop");
+      const crop = straightenNote(frame);
+      if (crop) amount = await readBankPrint(await createImageBitmap(crop), lang);
+    }
+    if (!amount && cloudNoteEnabled) amount = await cloudNote(frame, lang);
     return amount
       ? phrase(
           lang,

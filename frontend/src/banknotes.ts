@@ -212,6 +212,13 @@ export async function matchNote(frame: HTMLCanvasElement | ImageBitmap) {
   if (detected) return detected;
   const original = matchLayout(frame, refs, [450, 500, 720, 420, 590, 880]);
   if (original) return original;
+  // A photo filled edge-to-edge by a note already has the shape of a reference.
+  // Segmentation can otherwise cut off the white margins and printed value.
+  const aspect = frame.width / frame.height;
+  if (aspect >= 1.6 && aspect <= 2.8) {
+    const full = compareCrop(frame, refs);
+    if (full) return full;
+  }
   const crop = straightenNote(frame);
   if (crop) {
     const aligned = matchLayout(crop, refs, [450, 600]);
@@ -270,7 +277,7 @@ function matchLayout(
 }
 
 function compareCrop(
-  crop: OffscreenCanvas | HTMLCanvasElement,
+  crop: OffscreenCanvas | HTMLCanvasElement | ImageBitmap,
   refs: Reference[],
 ) {
   const c =

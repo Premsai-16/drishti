@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
-import { denomination } from "../frontend/src/vision";
+import { denomination, printedNoteValue } from "../frontend/src/vision";
 import { obstacleTracker } from "../frontend/src/tracking";
 
 const values = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000];
@@ -25,6 +25,12 @@ describe("Indian currency", () => {
       );
     },
   );
+  it("reads written amounts and requires independent evidence on a reverse side", () => {
+    expect(printedNoteValue("Reserve Bank of India TWO HUNDRED RUPEES", 65)).toBe("200");
+    expect(printedNoteValue("₹50 FIFTY RUPEES", 61)).toBe("50");
+    expect(printedNoteValue("FIFTY RUPEES", 61)).toBeNull();
+    expect(printedNoteValue("Reserve Bank of India ₹20 FIFTY RUPEES", 80)).toBeNull();
+  });
   it("rejects ambiguous amounts and unrelated numbers", () => {
     expect(denomination("100 and 500 rupees")).toBeNull();
     expect(denomination("page 50")).toBeNull();

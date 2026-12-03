@@ -79,7 +79,8 @@ function pixels(
 }
 export async function classifyNote(
   frame: HTMLCanvasElement | OffscreenCanvas | ImageBitmap,
-) {
+  verifyRotation = true,
+): Promise<string | null> {
   models ??= loadModels().catch((error) => {
     models = undefined;
     throw error;
@@ -89,8 +90,9 @@ export async function classifyNote(
     session: ORT.InferenceSession,
     size: number,
     normalize: boolean,
+    image = frame,
   ) {
-    const tensor = new ort.Tensor("float32", pixels(frame, size, normalize), [
+    const tensor = new ort.Tensor("float32", pixels(image, size, normalize), [
       1,
       3,
       size,
@@ -110,12 +112,49 @@ export async function classifyNote(
   const best = Math.max(...peaks),
     index = peaks.indexOf(best);
   if (best < 0.7 || peaks.some((p, k) => k !== index && p > 0.45)) return null;
-  const classification = await infer(classifier, 224, true);
-  const logits = classification.data as Float32Array,
-    top = Math.max(...logits);
-  const probability =
-    1 / logits.reduce((sum, value) => sum + Math.exp(value - top), 0);
-  return logits.indexOf(top) === index && probability > 0.85
-    ? values[index]!
-    : null;
+  async function confidence(image: typeof frame) {
+    const classification = await infer(classifier, 224, true, image);
+    const logits = classification.data as Float32Array;
+    const top = Math.max(...logits);
+    const probability = 1 / logits.reduce((sum, v) => sum + Math.exp(v - top), 0);
+    return logits.indexOf(top) === index ? probability : 0;
+  }
+  const sceneConfidence = await confidence(frame);
+  if (sceneConfidence > 0.85) return values[index]!;
+  // YOLO reports coordinates in its square, letterboxed input. Remove the
+  // padding before cropping so the classifier sees the note at its true location.
+  const slot = scores.subarray((index + 4) * count, (index + 5) * count).indexOf(best);
+  const scale = 416 / Math.max(frame.width, frame.height);
+  const padX = Math.floor((416 - Math.round(frame.width * scale)) / 2);
+  const padY = Math.floor((416 - Math.round(frame.height * scale)) / 2);
+  const cx = (scores[slot]! - padX) / scale;
+  const cy = (scores[count + slot]! - padY) / scale;
+  const halfWidth = scores[count * 2 + slot]! * 0.52 / scale;
+  const halfHeight = scores[count * 3 + slot]! * 0.52 / scale;
+  const left = Math.max(0, cx - halfWidth);
+  const top = Math.max(0, cy - halfHeight);
+  const width = Math.min(frame.width, cx + halfWidth) - left;
+  const height = Math.min(frame.height, cy + halfHeight) - top;
+  if (width < 16 || height < 16) return null;
+  const crop = typeof OffscreenCanvas === "undefined"
+    ? document.createElement("canvas")
+    : new OffscreenCanvas(224, 224);
+  crop.width = crop.height = 224;
+  crop.getContext("2d")!.drawImage(frame, left, top, width, height, 0, 0, 224, 224);
+  const cropConfidence = await confidence(crop);
+  const corroborated = sceneConfidence >= 0.55 && cropConfidence >= 0.55 &&
+    Math.max(sceneConfidence, cropConfidence) >= 0.76;
+  if (cropConfidence > 0.85 || corroborated) return values[index]!;
+  // For a strong box and a weaker matching classifier, verify the same note
+  // under a half-turn with both networks before announcing the value.
+  if (best < 0.79 || sceneConfidence < 0.37) return null;
+  if (!verifyRotation) return values[index]!;
+  const flipped = typeof OffscreenCanvas === "undefined"
+    ? document.createElement("canvas") : new OffscreenCanvas(1, 1);
+  flipped.width = frame.width;
+  flipped.height = frame.height;
+  const ctx = flipped.getContext("2d")!;
+  ctx.setTransform(-1, 0, 0, -1, frame.width, frame.height);
+  ctx.drawImage(frame, 0, 0);
+  return await classifyNote(flipped, false) === values[index] ? values[index]! : null;
 }

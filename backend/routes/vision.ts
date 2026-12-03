@@ -90,11 +90,7 @@ const visionHandlers = {
   currency: async (imageBase64: string, language: 'en' | 'kn' | 'hi'): Promise<VisionResponse> => {
     if (!genAI) throw new Error('Gemini API key not configured');
 
-    const prompt = language === 'kn'
-      ? 'ಈ ಚಿತ್ರದಲ್ಲಿನ ಇಂಡಿಯನ್ ರೂಪಿಯ ನೋಟ್‌ಗಳನ್ನು ಪತ್ತಾವಾಸಿಸಿ. ಪ್ರತಿ ನೋಟ್ ಮತ್ತು ಒಟ್ಟು ರಾಶಿಯನ್ನು ತಮ್ಮ ಮೂಲಕ್ಕೆ ತಿಂಗಳಿಸಿ.'
-      : language === 'hi'
-        ? 'इस छवि में भारतीय रुपया नोट्स की पहचान करें। प्रत्येक नोट और कुल राशि दिखाएं।'
-        : 'Identify the Indian rupee notes in the image. State each denomination and the total amount.';
+    const prompt = 'Identify clearly visible Indian banknotes. For each note output only its face value in decimal digits in notes. Verify the denomination against visible printing or identifiable design details. If no banknote is visible, return an empty list and low confidence. If the value is unclear, use low confidence. Sum the confirmed values in total.';
 
     const response = await genAI.models.generateContent({
       model: SERVER_CONFIG.MODEL_VISION,
