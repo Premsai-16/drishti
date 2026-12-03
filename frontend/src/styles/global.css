@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+@theme {
+  --color-night-ink: #0A0F24;
+  --color-saffron: #FFB020;
+  --color-listening-teal: #2DD4BF;
+  --color-alert-coral: #FF6B5E;
+  --color-paper: #FBF8F2;
+  --color-ink-text: #EAF0FF;
+  --color-ink-text-dark: #10142B;
+
+  --color-background: #0A0F24;
+  --color-foreground: #EAF0FF;
+  --color-primary: #FFB020;
+  --color-secondary: #2DD4BF;
+  --color-destructive: #FF6B5E;
+  --color-surface: #151C3A;
+  --color-border: #2A355C;
+  --color-ring: #FFB020;
+
+  --font-atkinson: 'Atkinson Hyperlegible', system-ui, sans-serif;
+  --font-kannada: 'Noto Sans Kannada', system-ui, sans-serif;
+  --font-devanagari: 'Noto Sans Devanagari', system-ui, sans-serif;
+
+  --radius-orb: 28px;
+  --radius-control: 16px;
+
+  --text-h1: 1.75rem;
+  --text-h2: 2rem;
+  --text-h3: 2.5rem;
+}
+
+@layer base {
+  :root {
+    --color-night-ink: #0A0F24;
+    --color-saffron: #FFB020;
+    --color-listening-teal: #2DD4BF;
+    --color-alert-coral: #FF6B5E;
+    --color-paper: #FBF8F2;
+    --color-ink-text: #EAF0FF;
+    --color-ink-text-dark: #10142B;
+
+    --background: var(--color-night-ink);
+    --foreground: var(--color-ink-text);
+    --primary: var(--color-saffron);
+    --secondary: var(--color-listening-teal);
+    --destructive: var(--color-alert-coral);
+    --border: #2A355C;
+    --input: #2A355C;
+    --ring: var(--color-saffron);
+    --card: #151C3A;
+  }
+
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: 'Atkinson Hyperlegible', system-ui, sans-serif;
+    font-size: 18px;
+    line-height: 1.4;
+    margin: 0;
+    padding: 0;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* WCAG AAA focus rings */
+  :focus-visible {
+    outline: 3px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  /* Reduced motion respect */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* High-contrast mode */
+[data-high-contrast="true"] {
+  background-color: #ffffff !important;
+  color: #000000 !important;
+}

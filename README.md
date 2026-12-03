@@ -1,0 +1,29 @@
+# Drishti
+
+Drishti is an audio-first camera workspace for reading print, recognizing Indian banknotes and locating common objects. Its primary camera tools run in the browser. The core experience uses bundled recognition assets and requires no API key.
+
+## Run
+
+The `frontend/` workspace contains React, camera capture, OCR, tracking and PWA assets. The `backend/` workspace contains the Express API and provider integrations. From the repository root, use `npm install` and `npm run dev:both`, then open the printed localhost address. For a phone, serve the production build over HTTPS. Browsers require camera permission, and the voice-command button also requires microphone access and a supported speech recognition service. Spoken output uses the voices installed on the device. The language selector supports English, Hindi and Kannada.
+
+## Camera demo
+
+- Select **Describe scene** to hear recognized objects and their positions in the frame.
+- Select **Read text** while holding a printed page steady. The reader uses the selected regional language alongside English.
+- Select **Identify note** with the whole note in view. Visual matching checks banknote features against reference designs. If the match is ambiguous, OCR looks for a printed denomination and currency wording.
+- Select **Obstacle alerts** to monitor consecutive frames. A recognized object occupying a large part of the image can trigger a spoken warning. Apparent size is a proximity heuristic. The camera cannot measure clearance or identify every hazard.
+- Select **Voice command** and say “describe scene,” “read text,” “identify note,” “obstacle alerts” or “stop.” The touch controls remain available across browsers.
+- Use **Replay latest** to repeat a result. Stop the camera to release its tracks.
+
+- Under **Document and label readers**, choose a document, price tag, food label or medicine label to read its visible text. Enabling cloud descriptions also requests structured label details.
+- Open **Saved contacts** to enroll one consenting person at a time. Recognition compares local face descriptors. Names and descriptors are stored on this browser until removed. Enrollment does not store the camera image.
+- **Compact wearable layout** switches the workspace to a single column for small browser screens. Live tracking draws moving boxes and track IDs over the camera image.
+- Under **Camera preferences**, enable cloud scene descriptions to send a frame to the backend on demand. Core camera modes run locally by default. The Vite server proxies `/api` to localhost port 3000. Set `DRISHTI_BACKEND_URL` to change the proxy target or `VITE_API_BASE_URL` when building for a separate API origin.
+
+## Build
+
+Run `npm run build` to generate the standalone web app in `dist`. The backend compiles into `backend/dist`. Use `npm start` for the compiled API and `npm run preview` to serve that build locally. The separate Express service remains available through `npm run dev:server` for the project's Gemini API routes.
+
+## Recognition resources
+
+Object recognition uses TensorFlow.js COCO-SSD with the lite MobileNet v2 model. Tesseract.js uses the English, Hindi and Kannada models from the tessdata_fast project. Currency matching uses jsfeat ORB feature descriptors derived from front and reverse reference photographs in the Wikimedia Commons Indian rupee banknote collection. The local reference set includes front and reverse designs for ₹1, ₹2, ₹5, ₹10, ₹20, ₹50, ₹100, ₹200, ₹500, ₹1,000 and ₹2,000. Coverage varies by issue and condition. This list includes historical notes. Recognition does not establish authenticity.

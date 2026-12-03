@@ -1,0 +1,29 @@
+{
+  "name": "drishti-ai",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "npm run dev -w @drishti/frontend --",
+    "dev:server": "npm run dev -w @drishti/backend --",
+    "dev:both": "concurrently \"npm run dev:server\" \"npm run dev\"",
+    "build": "npm run build --workspaces",
+    "build:server": "npm run build -w @drishti/backend --",
+    "preview": "npm run preview -w @drishti/frontend --",
+    "preview:server": "npm run start -w @drishti/backend --",
+    "start": "npm run start -w @drishti/backend --",
+    "lint": "oxlint",
+    "test": "vitest",
+    "typecheck": "npm run typecheck -w @drishti/frontend --",
+    "typecheck:server": "npm run typecheck -w @drishti/backend --"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.5",
+    "oxlint": "^1.96.0",
+    "vitest": "^5.1.2"
+  },
+  "workspaces": [
+    "frontend",
+    "backend"
+  ]
+}
