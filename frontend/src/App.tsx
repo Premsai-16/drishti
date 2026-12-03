@@ -25,6 +25,7 @@ import {
 } from "./vision";
 import { useSpeechRecognition } from "./hooks/useSpeechRecognition";
 
+import { NotePhoto } from "./components/NotePhoto";
 import { Contacts } from "./components/Contacts";
 import { obstacleTracker, type Track } from "./tracking";
 
@@ -98,6 +99,7 @@ function App() {
   const [history, setHistory] = useState<
     { title: string; text: string; time: string }[]
   >([]);
+  const [largeText, setLargeText] = useState(() => localStorage.getItem("drishti.largeText") === "true");
   const [cloud, setCloud] = useState(false);
   const [compact, setCompact] = useState(false);
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -623,6 +625,22 @@ function App() {
       worker?.terminate();
     };
   }, [live, busy, guardian, counting, lang]);
+  function startCounting() {
+    if (counting) return;
+    banknotePresence.current = noteGate();
+    ledger.current = [];
+    setCounting(true);
+    if (guardian) void run("guardian");
+    else if (!live) void run("camera");
+    report(tr("Show one note at a time.", "एक समय में एक नोट दिखाएँ।", "ಒಂದೊಂದೇ ನೋಟು ತೋರಿಸಿ."));
+  }
+  function cashTotal() {
+    return ledger.current.reduce((sum, value) => sum + value, 0);
+  }
+  function undoNote() {
+    ledger.current.pop();
+    report(tr("Total ", "कुल ", "ಒಟ್ಟು ") + cashTotal());
+  }
   function voice() {
     if (assistant) {
       recognition.stopListening();
@@ -701,26 +719,15 @@ function App() {
         return;
       }
       if (/count cash|गिनो|ಎಣಿಸು/.test(text)) {
-        if (counting) return;
-        banknotePresence.current = noteGate();
-        ledger.current = [];
-        setCounting(true);
-        if (guardian) void run("guardian");
-        report(
-          tr(
-            "Show one note at a time.",
-            "एक समय में एक नोट दिखाएँ।",
-            "ಒಂದೊಂದೇ ನೋಟು ತೋರಿಸಿ.",
-          ),
-        );
+        startCounting();
         return;
       }
       if (/undo|वापस|ರದ್ದು/.test(text)) {
-        ledger.current.pop();
-        report(
-          tr("Total ", "कुल ", "ಒಟ್ಟು ") +
-            ledger.current.reduce((a, b) => a + b, 0),
-        );
+        undoNote();
+        return;
+      }
+      if (/cash total|how much cash|कुल रकम|ಒಟ್ಟು ಹಣ/.test(text)) {
+        report(tr("Total ", "कुल ", "ಒಟ್ಟು ") + cashTotal());
         return;
       }
       if (/faster|slower|तेज़|धीरे|ವೇಗ|ನಿಧಾನ/.test(text)) {
@@ -934,11 +941,11 @@ function App() {
           </button>
         </div>
       </header>
-      <main className={compact ? "compact" : ""}>
+      <main className={[compact && "compact", largeText && "large-text"].filter(Boolean).join(" ")}>
         <h1>{tr("Vision workspace", "दृष्टि कार्यक्षेत्र", "ದೃಷ್ಟಿ ಕಾರ್ಯಕ್ಷೇತ್ರ")}</h1>
         <p className="intro">
           {tr(
-            "Explore your surroundings, read print and recognize rupee notes.",
+            "Start the assistant, then show a note or say “read this”.",
             "आसपास की वस्तुएँ पहचानें, लिखावट पढ़ें और नोट का मूल्य सुनें।",
             "ಸುತ್ತಲಿನ ವಸ್ತುಗಳನ್ನು ಗುರುತಿಸಿ, ಅಕ್ಷರಗಳನ್ನು ಓದಿ ಮತ್ತು ನೋಟಿನ ಮುಖಬೆಲೆ ಕೇಳಿ.",
           )}
@@ -1093,8 +1100,20 @@ function App() {
                 </button>
               ))}
             </div>
+            <NotePhoto lang={lang} onResult={text => {
+              report(text);
+              setHistory(items => [{ title: modes[2].name[idx], text, time: new Date().toLocaleTimeString(lang) }, ...items].slice(0, 8));
+            }} />
           </section>
         </div>
+        <section className="cash-strip panel">
+          <div><Banknote aria-hidden="true"/><h2>{tr("Cash counter", "नोट गिनें", "ನೋಟು ಎಣಿಕೆ")}</h2></div>
+          {counting ? <>
+            <strong>{new Intl.NumberFormat(lang + "-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(cashTotal())}</strong>
+            <button disabled={!ledger.current.length} onClick={undoNote}>{tr("Undo last note", "पिछला नोट हटाएँ", "ಕೊನೆಯ ನೋಟು ರದ್ದು")}</button>
+            <button onClick={() => { setCounting(false); report(tr("Final total ", "कुल रकम ", "ಒಟ್ಟು ಹಣ ") + cashTotal()); }}>{tr("Finish count", "गिनती पूरी करें", "ಎಣಿಕೆ ಮುಗಿಸಿ")}</button>
+          </> : <button disabled={busy} onClick={startCounting}>{tr("Count cash", "गिनती शुरू करें", "ಎಣಿಕೆ ಆರಂಭಿಸಿ")}</button>}
+        </section>
         <details className="panel extra">
           <summary>
             {tr(
@@ -1143,7 +1162,7 @@ function App() {
                 <b>{h.title}</b>
                 <p>{h.text}</p>
               </div>
-              <time>{h.time}</time>
+              <div className="entry-actions"><time>{h.time}</time><button disabled={!sound} aria-label={tr("Replay result", "परिणाम सुनें", "ಫಲಿತಾಂಶ ಕೇಳಿ") + " " + h.time} onClick={() => speech(h.text)}><Volume2 size={18}/></button></div>
             </article>
           ))}
         </section>
@@ -1151,6 +1170,10 @@ function App() {
           <summary>
             {tr("Camera preferences", "कैमरा विकल्प", "ಕ್ಯಾಮೆರಾ ಆಯ್ಕೆಗಳು")}
           </summary>
+          <label className="cloud"><input type="checkbox" checked={largeText} onChange={e => {
+            setLargeText(e.target.checked);
+            localStorage.setItem("drishti.largeText", String(e.target.checked));
+          }} />{tr("Large text", "बड़ा टेक्स्ट", "ದೊಡ್ಡ ಅಕ್ಷರಗಳು")}</label>
           <label className="cloud">
             <input
               type="checkbox"

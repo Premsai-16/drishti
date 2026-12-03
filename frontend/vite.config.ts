@@ -64,8 +64,8 @@ export default defineConfig({
         description: "Assistive vision companion for the visually impaired",
         start_url: "/",
         display: "standalone",
-        background_color: "#f4f6f0",
-        theme_color: "#164e38",
+        background_color: "#f6f5fc",
+        theme_color: "#30208b",
         icons: [
           {
             src: "/icons/icon-192.png",

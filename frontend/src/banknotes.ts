@@ -202,7 +202,15 @@ export async function matchNote(frame: HTMLCanvasElement | ImageBitmap) {
       throw e;
     });
   const refs = await references!;
-  const original = matchLayout(frame, refs, [500, 720, 420, 590, 880]);
+  // A confident agreement between the detector and classifier takes priority
+  // over partial layout matches shared by several banknote designs.
+  let modelsAvailable = true;
+  const detected = await classifyNote(frame).catch(() => {
+    modelsAvailable = false;
+    return null;
+  });
+  if (detected) return detected;
+  const original = matchLayout(frame, refs, [450, 500, 720, 420, 590, 880]);
   if (original) return original;
   const crop = straightenNote(frame);
   if (crop) {
@@ -211,8 +219,7 @@ export async function matchNote(frame: HTMLCanvasElement | ImageBitmap) {
     const printed = compareCrop(crop, refs);
     if (printed) return printed;
   }
-  const detected = await classifyNote(frame);
-  if (detected) return detected;
+  if (!modelsAvailable) return null;
   if (crop) {
     const classified = await classifyNote(crop);
     if (classified) return classified;
