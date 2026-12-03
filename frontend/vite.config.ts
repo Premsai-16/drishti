@@ -25,7 +25,7 @@ export default defineConfig({
       name: "local-currency-runtime",
       configureServer(server) {
         server.middlewares.use("/vision/inr", (req, res, next) => {
-          const file = req.url?.slice(1);
+          const file = req.url?.split("?", 1)[0]?.slice(1);
           if (!runtimeFiles.includes(file || "")) return next();
           res.setHeader(
             "Content-Type",

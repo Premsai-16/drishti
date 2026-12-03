@@ -9,7 +9,8 @@ self.onmessage = async (event: MessageEvent<ImageBitmap>) => {
       const print = crop.transferToImageBitmap();
       self.postMessage({ print }, { transfer: [print] });
     } else self.postMessage({ amount });
-  } catch {
+  } catch (error) {
+    console.warn("Banknote recognition failed", error);
     self.postMessage({ error: true });
   } finally {
     bitmap.close();

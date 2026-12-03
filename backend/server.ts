@@ -3,6 +3,7 @@ import "dotenv/config";
 
 import express, { Request, Response } from "express";
 import http from "http";
+import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import { GoogleGenAI, Modality, type Session } from "@google/genai";
 import helmet from "helmet";
@@ -76,6 +77,21 @@ app.get("/server-status", (_req: Request, res: Response) => {
     modelLive: SERVER_CONFIG.MODEL_LIVE,
   });
 });
+
+// Serve the production UI and its recognition resources from the same origin.
+const webRoot = fileURLToPath(new URL(
+  import.meta.url.endsWith("/dist/server.js") ? "../../dist/" : "../dist/",
+  import.meta.url,
+));
+app.use(helmet.contentSecurityPolicy({
+  directives: {
+    scriptSrc: ["'self'", "'wasm-unsafe-eval'"],
+    workerSrc: ["'self'", "blob:"],
+    connectSrc: ["'self'", "data:", "blob:"],
+    upgradeInsecureRequests: null,
+  },
+}));
+app.use(express.static(webRoot));
 
 // WebSocket upgrade handler for Live sessions
 server.on("upgrade", (request, socket, head) => {

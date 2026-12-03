@@ -28,7 +28,7 @@ Activate **Start hands-free assistant** once and allow camera and microphone acc
 
 ## Build
 
-Run `npm run build` to generate the standalone web app in `dist`. The backend compiles into `backend/dist`. Use `npm start` for the compiled API and `npm run preview` to serve that build locally. The separate Express service remains available through `npm run dev:server` for the project's Gemini API routes.
+Run `npm run build` to generate the standalone web app in `dist`. The backend compiles into `backend/dist`. Use `npm start` and open `http://localhost:3000` for the compiled app, models and API together. The standalone frontend preview is also available with `npm run preview`. The separate Express service remains available through `npm run dev:server` for the project's Gemini API routes.
 
 ## Recognition resources
 

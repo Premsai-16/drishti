@@ -512,13 +512,16 @@ function App() {
     const accept = banknotePresence.current;
     let poorFrames = 0,
       previousHint = "";
-    const worker =
-      typeof OffscreenCanvas !== "undefined" &&
-      typeof createImageBitmap === "function"
-        ? new Worker(new URL("./note.worker.ts", import.meta.url), {
-            type: "module",
-          })
-        : null;
+    let worker: Worker | null = null;
+    if (typeof OffscreenCanvas !== "undefined" && typeof createImageBitmap === "function") {
+      try {
+        worker = new Worker(new URL("./note.worker.ts", import.meta.url), {
+          type: "module",
+        });
+      } catch {
+        // Embedded browsers can disable workers while allowing local inference.
+      }
+    }
     async function detectNote() {
       const c = frame();
       if (!worker) return (await import("./banknotes")).matchNote(c);
@@ -528,14 +531,19 @@ function App() {
         return null;
       }
       return new Promise<string | null>((resolve, reject) => {
-        worker.onmessage = (e) =>
+        const activeWorker = worker!;
+        activeWorker.onmessage = (e) =>
           e.data.print
             ? readBankPrint(e.data.print, lang).then(resolve, reject)
             : e.data.error
               ? reject(Error("Note scan failed"))
               : resolve(e.data.amount);
-        worker.onerror = reject;
-        worker.postMessage(image, [image]);
+        activeWorker.onerror = () => {
+          activeWorker.terminate();
+          worker = null;
+          import("./banknotes").then((module) => module.matchNote(c)).then(resolve, reject);
+        };
+        activeWorker.postMessage(image, [image]);
       });
     }
     async function scan() {
