@@ -83,19 +83,15 @@ export function useSpeechRecognition(
         setIsListening(false);
         onError?.(message);
       }
+      stopListening();
+      const localized = (en: string, hi: string, kn: string) => lang === "hi" ? hi : lang === "kn" ? kn : en;
       const Ctor =
         (window as any).SpeechRecognition ||
         (window as any).webkitSpeechRecognition;
 
       if (!Ctor) {
-        fail("Speech recognition not supported in this browser.");
+        fail(localized("Speech recognition not supported in this browser.", "इस ब्राउज़र में आवाज़ आदेश उपलब्ध नहीं हैं।", "ಈ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಧ್ವನಿ ಆದೇಶಗಳು ಲಭ್ಯವಿಲ್ಲ."));
         return;
-      }
-
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
       }
 
       const rec: WebSpeechRecognition = new Ctor();
@@ -106,6 +102,7 @@ export function useSpeechRecognition(
       recognitionRef.current = rec;
 
       rec.onresult = (event: any) => {
+        if (recognitionRef.current !== rec) return;
         let finalStr = "";
         let interimStr = "";
         for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -127,12 +124,13 @@ export function useSpeechRecognition(
 
       let restart = continuous;
       rec.onerror = (event: any) => {
+        if (recognitionRef.current !== rec) return;
         const code = event?.error || "unknown";
         if (code !== "no-speech") restart = false;
         if (code === "no-speech" && restart) return;
         if (code === "not-allowed" || code === "service-not-allowed") {
           setMicPermission("denied");
-          fail("Microphone permission denied.");
+          fail(localized("Microphone permission denied.", "माइक्रोफ़ोन की अनुमति नहीं मिली।", "ಮೈಕ್ರೊಫೋನ್ ಅನುಮತಿ ಸಿಗಲಿಲ್ಲ."));
         } else if (code === "no-speech") {
           fail("No speech detected.");
         } else {
@@ -164,7 +162,7 @@ export function useSpeechRecognition(
         fail("Failed to start listening.");
       }
     },
-    [defaultLanguage],
+    [defaultLanguage, stopListening],
   );
 
   const toggleListening = useCallback(() => {

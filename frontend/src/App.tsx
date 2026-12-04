@@ -24,6 +24,7 @@ import {
 } from "./vision";
 import { useSpeechRecognition } from "./hooks/useSpeechRecognition";
 
+import { getPreference, setPreference } from "./preferences";
 import { Scorecard, type Trial } from "./components/Scorecard";
 import { Contacts } from "./components/Contacts";
 import { obstacleTracker, type Track } from "./tracking";
@@ -84,7 +85,7 @@ const readers = [
 ] as const;
 function App() {
   const [lang, setLang] = useState<Lang>(() => {
-    const l = localStorage.getItem("drishti.language");
+    const l = getPreference("drishti.language");
     return l === "hi" || l === "kn" ? l : "en";
   });
   const tr = (en: string, hi: string, kn: string) => phrase(lang, en, hi, kn);
@@ -100,16 +101,17 @@ function App() {
   const [offline, setOffline] = useState<{ language: Lang; ready: Awaited<ReturnType<typeof offlineTools>> } | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [guide, setGuide] = useState(0);
+  const [cameraProblem, setCameraProblem] = useState("");
   const [live, setLive] = useState(false),
     [busy, setBusy] = useState(false),
     [guardian, setGuardian] = useState(false);
-  const [mode, setMode] = useState<Mode>("scene"),
+  const [mode, setMode] = useState<Mode | null>(null),
     [message, setMessage] = useState(""),
     [sound, setSound] = useState(true);
   const [history, setHistory] = useState<
     { title: string; text: string; time: string }[]
   >([]);
-  const [largeText, setLargeText] = useState(() => localStorage.getItem("drishti.largeText") === "true");
+  const [largeText, setLargeText] = useState(() => getPreference("drishti.largeText") === "true");
   const [onlineNotes, setOnlineNotes] = useState(false);
   const [cloud, setCloud] = useState(false);
   const [compact, setCompact] = useState(false);
@@ -128,9 +130,9 @@ function App() {
   const target = useRef(""),
     lastWords = useRef(""),
     line = useRef(0);
-  const rate = useRef(Number(localStorage.getItem("drishti.rate")) || 1);
-  const vibrate = useRef(localStorage.getItem("drishti.vibration") === "true");
-  const brief = useRef(localStorage.getItem("drishti.brief") === "true");
+  const rate = useRef(Number(getPreference("drishti.rate")) || 1);
+  const vibrate = useRef(getPreference("drishti.vibration") === "true");
+  const brief = useRef(getPreference("drishti.brief") === "true");
   const lastUtterance = useRef("");
   const savedReading = useRef(""),
     savedPrice = useRef("");
@@ -178,6 +180,7 @@ function App() {
     setGuardian(false);
     setBusy(false);
     setMessage("");
+    setCameraProblem("");
     window.speechSynthesis?.cancel();
   }
   const { stopListening } = recognition;
@@ -192,7 +195,7 @@ function App() {
   );
   useEffect(() => {
     document.documentElement.lang = lang;
-    localStorage.setItem("drishti.language", lang);
+    setPreference("drishti.language", lang);
   }, [lang]);
   async function start(token: number) {
     if (
@@ -209,20 +212,30 @@ function App() {
           "ಕ್ಯಾಮೆರಾಗಾಗಿ HTTPS ಅಥವಾ localhost ಬಳಸಿ.",
         ),
       );
-    const feed = await navigator.mediaDevices.getUserMedia({
+    const requestCamera = (device: string) => navigator.mediaDevices.getUserMedia({
       video: {
-        ...(selectedDevice.current
-          ? { deviceId: { exact: selectedDevice.current } }
-          : { facingMode: { ideal: "environment" } }),
+        ...(device ? { deviceId: { exact: device } } : { facingMode: { ideal: "environment" } }),
         width: { ideal: 1280 },
         height: { ideal: 720 },
       },
       audio: false,
     });
+    const device = selectedDevice.current;
+    let feed: MediaStream;
+    try {
+      feed = await requestCamera(device);
+    } catch (error) {
+      if (token !== epoch.current) return;
+      if (!device || !(error instanceof DOMException) ||
+          !["OverconstrainedError", "NotFoundError"].includes(error.name)) throw error;
+      selectedDevice.current = "";
+      feed = await requestCamera("");
+    }
     if (token !== epoch.current) {
       feed.getTracks().forEach((t) => t.stop());
       return;
     }
+    stream.current?.getTracks().forEach(track => track.stop());
     stream.current = feed;
     const v = video.current!;
     v.srcObject = feed;
@@ -237,7 +250,7 @@ function App() {
         ),
       );
     feed.getVideoTracks()[0]!.onended = () => {
-      if (token === epoch.current || stream.current === feed) {
+      if (stream.current === feed) {
         stop();
         report(
           tr("Camera disconnected.", "कैमरा बंद हुआ।", "ಕ್ಯಾಮೆರಾ ಸಂಪರ್ಕ ಕಡಿತಗೊಂಡಿದೆ."),
@@ -298,14 +311,17 @@ function App() {
       });
     };
     locked.current = token;
+    setCameraProblem("");
     setTracks([]);
     setGuardian(false);
     setBusy(true);
     if (action !== "camera") setMode(action);
+    let cameraReady = false;
     try {
       if (!live) report(tr("Opening camera…", "कैमरा खुल रहा है…", "ಕ್ಯಾಮೆರಾ ತೆರೆಯುತ್ತಿದೆ…"));
       await start(token);
       if (token !== epoch.current) return;
+      cameraReady = true;
       if (action === "camera") {
         report(
           tr(
@@ -480,7 +496,10 @@ function App() {
           last = Date.now();
           previous = text;
         }
-        if (!text) previous = "";
+        if (!text && previous) {
+          previous = "";
+          setMessage(tr("Tracking continues. Waiting for the next detection.", "ट्रैकिंग चालू है। अगली पहचान की प्रतीक्षा है।", "ಟ್ರ್ಯಾಕಿಂಗ್ ಮುಂದುವರಿದಿದೆ. ಮುಂದಿನ ಪತ್ತೆಗಾಗಿ ಕಾಯುತ್ತಿದೆ."));
+        }
         if (action === "guardian") {
           if (pendingAction.current) break;
           if (locked.current === token) locked.current = 0;
@@ -490,22 +509,27 @@ function App() {
       } while (action === "guardian" && token === epoch.current);
     } catch (err) {
       if (token === epoch.current) {
-        if (!video.current?.videoWidth) stop();
+        if (!cameraReady) stop();
         setTracks([]);
         setGuardian(false);
-        finish(
+        const explanation =
           err instanceof DOMException && err.name === "NotAllowedError"
             ? tr(
                 "Camera access was denied. Allow camera access in your browser settings and try again.",
                 "ब्राउज़र की सेटिंग में कैमरा अनुमति देकर फिर प्रयास करें।",
                 "ಬ್ರೌಸರ್ ಸೆಟ್ಟಿಂಗ್‌ನಲ್ಲಿ ಕ್ಯಾಮೆರಾ ಅನುಮತಿ ನೀಡಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
               )
+            : !cameraReady && err instanceof DOMException && err.name === "NotFoundError"
+              ? tr("No camera found. Connect a camera and try again.", "कैमरा नहीं मिला। कैमरा जोड़कर फिर प्रयास करें।", "ಕ್ಯಾಮೆರಾ ಕಂಡುಬಂದಿಲ್ಲ. ಕ್ಯಾಮೆರಾ ಸಂಪರ್ಕಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
+            : !cameraReady && err instanceof DOMException && err.name === "NotReadableError"
+              ? tr("The camera is busy. Close other apps using it, then try again.", "कैमरा व्यस्त है। कैमरा इस्तेमाल करने वाले दूसरे ऐप बंद करें और फिर प्रयास करें।", "ಕ್ಯಾಮೆರಾ ಕಾರ್ಯನಿರತವಾಗಿದೆ. ಅದನ್ನು ಬಳಸುವ ಇತರ ಆ್ಯಪ್‌ಗಳನ್ನು ಮುಚ್ಚಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
             : tr(
                 "Could not complete the action. ",
                 "कार्य पूरा नहीं हुआ। ",
                 "ಕಾರ್ಯ ಪೂರ್ಣವಾಗಲಿಲ್ಲ. ",
-              ) + (err instanceof Error ? err.message : typeof err === "string" ? err : ""),
-        );
+              ) + (err instanceof Error ? err.message : typeof err === "string" ? err : "");
+        if (!cameraReady) setCameraProblem(explanation);
+        finish(explanation);
       }
     } finally {
       if (locked.current === token) locked.current = 0;
@@ -643,7 +667,7 @@ function App() {
       }
       if (/faster|slower|तेज़|धीरे|ವೇಗ|ನಿಧಾನ/.test(text)) {
         rate.current = /slower|धीरे|ನಿಧಾನ/.test(text) ? 0.8 : 1.25;
-        localStorage.setItem("drishti.rate", String(rate.current));
+        setPreference("drishti.rate", String(rate.current));
         report(tr("Speed updated.", "गति बदली।", "ವೇಗ ಬದಲಾಯಿತು."));
         return;
       }
@@ -681,14 +705,15 @@ function App() {
       }
       if (/save (this|result)|सहेजें|ಉಳಿಸಿ/.test(text)) {
         if (lastWords.current) {
-          localStorage.setItem("drishti.saved", lastWords.current);
-          speech(tr("Result saved.", "परिणाम सहेजा गया।", "ಫಲಿತಾಂಶ ಉಳಿಸಲಾಗಿದೆ."));
+          const persisted = setPreference("drishti.saved", lastWords.current);
+          speech(persisted ? tr("Result saved.", "परिणाम सहेजा गया।", "ಫಲಿತಾಂಶ ಉಳಿಸಲಾಗಿದೆ.") :
+            tr("Result saved for this session.", "परिणाम इस सत्र के लिए सहेजा गया।", "ಈ ಅವಧಿಗೆ ಫಲಿತಾಂಶ ಉಳಿಸಲಾಗಿದೆ."));
         }
         return;
       }
       if (/saved result|सहेजा परिणाम|ಉಳಿಸಿದ ಫಲಿತಾಂಶ/.test(text)) {
         speech(
-          localStorage.getItem("drishti.saved") ||
+          getPreference("drishti.saved") ||
             tr("No saved result.", "कोई सहेजा परिणाम नहीं।", "ಉಳಿಸಿದ ಫಲಿತಾಂಶ ಇಲ್ಲ."),
         );
         return;
@@ -704,12 +729,12 @@ function App() {
             : "en";
         setLang(language);
         recognition.stopListening();
-        recognition.startListening(language, true);
+        startVoice(language);
         return;
       }
       if (/vibration|कंपन|ಕಂಪನ/.test(text)) {
         vibrate.current = !/off|बंद|ಬೇಡ/.test(text);
-        localStorage.setItem("drishti.vibration", String(vibrate.current));
+        setPreference("drishti.vibration", String(vibrate.current));
         speech(
           vibrate.current
             ? tr("Vibration on", "कंपन चालू", "ಕಂಪನ ಆನ್")
@@ -719,7 +744,7 @@ function App() {
       }
       if (/brief|detailed alerts|संक्षिप्त|ಸಂಕ್ಷಿಪ್ತ/.test(text)) {
         brief.current = !/detailed/.test(text);
-        localStorage.setItem("drishti.brief", String(brief.current));
+        setPreference("drishti.brief", String(brief.current));
         speech(
           brief.current
             ? tr("Brief alerts", "संक्षिप्त चेतावनी", "ಸಂಕ್ಷಿಪ್ತ ಎಚ್ಚರಿಕೆ")
@@ -930,13 +955,13 @@ function App() {
                   <div className="lens">
                     <Aperture size={50} />
                   </div>
-                  <h3>{tr("Camera is off", "कैमरा बंद है", "ಕ್ಯಾಮೆರಾ ಆಫ್ ಆಗಿದೆ")}</h3>
+                  <h3>{cameraProblem ? tr("Camera unavailable", "कैमरा उपलब्ध नहीं है", "ಕ್ಯಾಮೆರಾ ಲಭ್ಯವಿಲ್ಲ") : busy ? tr("Opening camera…", "कैमरा खुल रहा है…", "ಕ್ಯಾಮೆರಾ ತೆರೆಯುತ್ತಿದೆ…") : tr("Camera is off", "कैमरा बंद है", "ಕ್ಯಾಮೆರಾ ಆಫ್ ಆಗಿದೆ")}</h3>
                   <p>
-                    {tr(
+                    {cameraProblem || (busy ? tr("Allow camera access in your browser to continue.", "आगे बढ़ने के लिए ब्राउज़र में कैमरे की अनुमति दें।", "ಮುಂದುವರಿಯಲು ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಕ್ಯಾಮೆರಾಗೆ ಅನುಮತಿ ನೀಡಿ.") : tr(
                       "Start your camera to see a live view.",
                       "लाइव दृश्य के लिए कैमरा चालू करें।",
                       "ಲೈವ್ ನೋಟಕ್ಕಾಗಿ ಕ್ಯಾಮೆರಾ ಆರಂಭಿಸಿ.",
-                    )}
+                    ))}
                   </p>
                 </div>
               )}
@@ -964,12 +989,12 @@ function App() {
             <div className="controls">
               <button
                 className="primary"
-                disabled={!live && busy}
-                onClick={() => (live ? stop() : voice())}
+                onClick={() => (live || busy ? stop() : voice())}
               >
-                {live ? <CircleStop /> : <Camera />}
+                {live || busy ? <CircleStop /> : <Camera />}
                 {live
                   ? tr("Stop camera", "कैमरा रोकें", "ಕ್ಯಾಮೆರಾ ನಿಲ್ಲಿಸಿ")
+                  : busy ? tr("Cancel camera request", "कैमरा अनुरोध रद्द करें", "ಕ್ಯಾಮೆರಾ ವಿನಂತಿ ರದ್ದುಗೊಳಿಸಿ")
                   : tr(
                       "Start hands-free assistant",
                       "कैमरा चालू करें",
@@ -990,7 +1015,7 @@ function App() {
               </button>
             </div>
             <p className="hint">
-              {tr(
+              {recognition.error ? recognition.error + " " + tr("Choose a vision tool or retry Voice command.", "कैमरा उपकरण चुनें या आवाज़ आदेश फिर शुरू करें।", "ಕ್ಯಾಮೆರಾ ಸಾಧನ ಬಳಸಿ ಅಥವಾ ಧ್ವನಿ ಆದೇಶ ಮತ್ತೆ ಪ್ರಾರಂಭಿಸಿ.") : tr(
                 "For continuous alerts, choose Live obstacle tracking.",
                 "“दृश्य बताएँ” या “पढ़ें” बोलें।",
                 "“ದೃಶ್ಯ ವಿವರಿಸಿ” ಅಥವಾ “ಓದಿ” ಎಂದು ಹೇಳಿ.",
@@ -1056,7 +1081,7 @@ function App() {
                   "ಕ್ಯಾಮೆರಾ ಫಲಿತಾಂಶಗಳು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ.",
                 ))}
           </div>
-          <button disabled={busy || guardian} onClick={() => void run(mode)}>{tr("Scan again", "फिर स्कैन करें", "ಮತ್ತೆ ಸ್ಕ್ಯಾನ್ ಮಾಡಿ")}</button>
+          {mode && <button disabled={busy || guardian} onClick={() => void run(mode)}>{mode === "guardian" ? tr("Restart tracking", "फिर ट्रैक करें", "ಮತ್ತೆ ಟ್ರ್ಯಾಕ್ ಮಾಡಿ") : tr("Scan again", "फिर स्कैन करें", "ಮತ್ತೆ ಸ್ಕ್ಯಾನ್ ಮಾಡಿ")}</button>}
           {history.map((h, i) => (
             <article key={i}>
               <Radio size={18} />
@@ -1099,7 +1124,7 @@ function App() {
           </summary>
           <label className="cloud"><input type="checkbox" checked={largeText} onChange={e => {
             setLargeText(e.target.checked);
-            localStorage.setItem("drishti.largeText", String(e.target.checked));
+            setPreference("drishti.largeText", String(e.target.checked));
           }} />{tr("Large text", "बड़ा टेक्स्ट", "ದೊಡ್ಡ ಅಕ್ಷರಗಳು")}</label>
           <label className="cloud">
             <input

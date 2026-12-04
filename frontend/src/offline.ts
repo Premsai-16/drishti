@@ -26,7 +26,13 @@ export async function offlineTools(language: Lang, prepare: boolean) {
       "/vision/ocr/" + (language === "hi" ? "hin" : "kan") + ".traineddata",
     );
   const cache = await caches.open(visionCache);
-  if (prepare) await cache.addAll(Object.values(paths).flat());
+  if (prepare) {
+    const missing = await Promise.all(Object.values(paths).flat().map(async file =>
+      (await cache.match(file)) ? null : file,
+    ));
+    const downloads = missing.filter(file => file !== null);
+    if (downloads.length) await cache.addAll(downloads);
+  }
   const ready = async (files: string[]) => {
     const cached = await Promise.all(files.map((file) => cache.match(file)));
     return !!navigator.serviceWorker?.controller && cached.every(Boolean);

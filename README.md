@@ -2,6 +2,20 @@
 
 Drishti is an audio-first camera workspace for reading print, recognizing Indian banknotes and locating common objects. Its primary camera tools run in the browser. The core experience uses bundled recognition assets and requires no API key.
 
+![Drishti camera workspace with live obstacle tracking, text reading, banknote identification and scene description](docs/workspace.png)
+
+## Try the submission
+
+From the repository root, use Node.js 26 (verified with 26.5) and run:
+
+```sh
+npm ci
+npm run build
+npm start
+```
+
+Open **http://localhost:3000**. Click **Read text** and allow camera access, then hold up a printed page. Next choose **Live obstacle tracking** and point the camera at a stationary chair or a person who agrees to participate. Use **Stop tracking** to end alerts. These buttons work without microphone permission. For a single Indian banknote, choose **Identify note** and hold the whole note in view. Offline preparation is available under **Offline readiness**.
+
 ## Run
 
 The `frontend/` workspace contains React, camera capture, OCR, tracking and PWA assets. The `backend/` workspace contains the Express API and provider integrations. From the repository root, use `npm install` and `npm run dev:both`, then open the printed localhost address. For a phone, serve the production build over HTTPS. Browsers require camera permission, and the voice-command button also requires microphone access and a supported speech recognition service. Spoken output uses the voices installed on the device. The language selector supports English, Hindi and Kannada.
