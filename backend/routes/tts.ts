@@ -4,30 +4,30 @@ import { GoogleGenAI } from '@google/genai';
 import { SERVER_CONFIG } from '../config.js';
 
 const router = Router();
-let genAI: GoogleGenAI | null = null;
+const genAI = SERVER_CONFIG.GEMINI_API_KEY
+  ? new GoogleGenAI({ apiKey: SERVER_CONFIG.GEMINI_API_KEY })
+  : null;
 
-if (SERVER_CONFIG.GEMINI_API_KEY) {
-  genAI = new GoogleGenAI({ apiKey: SERVER_CONFIG.GEMINI_API_KEY });
-}
+const LOCALES: Record<string, string> = { en: 'en-IN', kn: 'kn-IN', hi: 'hi-IN' };
 
-// Text-to-speech via Gemini
-router.post('/',
-  body('text').isString().notEmpty(),
+// Text-to-speech via Gemini. On success the response carries base64 audio
+// (Gemini returns 24 kHz 16-bit mono PCM, see `mimeType`). When cloud speech is
+// unavailable the client should fall back to the browser's speechSynthesis.
+router.post(
+  '/',
+  body('text').isString().trim().notEmpty().isLength({ max: 2000 }),
   body('language').optional().isIn(['en', 'kn', 'hi']),
   async (req: Request, res: Response) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
+    if (!validationResult(req).isEmpty()) {
       return res.status(400).json({ error: 'Invalid input' });
     }
-
     const { text, language = 'en' } = req.body as { text: string; language?: string };
 
     if (!genAI) {
-      // Fallback to Web Speech API synthesis info
       return res.json({
         status: 'fallback',
         language,
-        message: 'Using browser Web Speech API for speech synthesis',
+        message: 'Cloud speech is not configured. Use the browser speech synthesis.',
         text,
       });
     }
@@ -35,35 +35,33 @@ router.post('/',
     try {
       const response = await genAI.models.generateContent({
         model: SERVER_CONFIG.MODEL_TTS,
-        contents: [{ text: `Please speak this text in ${language}: ${text}` }],
+        contents: [{ role: 'user', parts: [{ text }] }],
         config: {
           responseModalities: ['AUDIO'],
           speechConfig: {
-            languageCode: language === 'kn' ? 'kn-IN' : language === 'hi' ? 'hi-IN' : 'en-US',
+            languageCode: LOCALES[language] ?? 'en-IN',
+            voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
           },
         },
       });
-
-      // For now, return success with the audio data
-      // In production, you would convert the audio to a downloadable format
+      const part = response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+      if (!part?.inlineData?.data) throw new Error('No audio returned');
       res.json({
         status: 'success',
         language,
-        message: 'Audio generated successfully',
-        // The audio data would be here in production
-        audioData: response.candidates?.[0]?.content?.parts?.[0] || null,
+        audio: part.inlineData.data,
+        mimeType: part.inlineData.mimeType ?? 'audio/L16;codec=pcm;rate=24000',
       });
     } catch (error) {
-      console.error('TTS error:', error);
-      // Fallback to browser TTS
+      console.error('TTS error:', error instanceof Error ? error.message : error);
       res.json({
         status: 'fallback',
         language,
-        message: 'Falling back to browser TTS',
+        message: 'Cloud speech failed. Use the browser speech synthesis.',
         text,
       });
     }
-  }
+  },
 );
 
 export default router;

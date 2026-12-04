@@ -12,6 +12,7 @@
     "@mediapipe/tasks-vision": "^1.2.3",
     "@tensorflow-models/coco-ssd": "^2.2.3",
     "@tensorflow/tfjs": "^4.22.0",
+    "@tensorflow/tfjs-backend-wasm": "^4.22.0",
     "@vladmandic/face-api": "^1.7.15",
     "jsfeat": "^0.0.8",
     "onnxruntime-web": "^1.22.0",

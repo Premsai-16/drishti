@@ -1,3 +1,4 @@
+import { containsBanknote } from "./currencyModel";
 import type { ObjectDetection } from "@tensorflow-models/coco-ssd";
 import type { Worker } from "tesseract.js";
 
@@ -31,15 +32,15 @@ export async function detect(frame: HTMLCanvasElement) {
 let reader: Worker | undefined;
 let readerLang = "";
 let ocrQueue = Promise.resolve();
-function recognize(frame: HTMLCanvasElement, lang: Lang) {
-  const result = ocrQueue.then(() => recognizeFrame(frame, lang));
+function recognize(frame: HTMLCanvasElement, lang: Lang, singleLine = false) {
+  const result = ocrQueue.then(() => recognizeFrame(frame, lang, singleLine));
   ocrQueue = result.then(
     () => {},
     () => {},
   );
   return result;
 }
-async function recognizeFrame(frame: HTMLCanvasElement, lang: Lang) {
+async function recognizeFrame(frame: HTMLCanvasElement, lang: Lang, singleLine: boolean) {
   const langs = { en: "eng", hi: "hin+eng", kn: "kan+eng" }[lang];
   if (!reader || readerLang !== langs) {
     await reader?.terminate();
@@ -47,6 +48,7 @@ async function recognizeFrame(frame: HTMLCanvasElement, lang: Lang) {
     const { createWorker } = await import("tesseract.js");
     reader = await createWorker(langs, 1, {
       workerPath: "/vision/ocr/worker.min.js",
+      workerBlobURL: false,
       corePath: "/vision/ocr/tesseract-core-lstm.wasm.js",
       langPath: "/vision/ocr",
       gzip: false,
@@ -54,7 +56,10 @@ async function recognizeFrame(frame: HTMLCanvasElement, lang: Lang) {
     });
     readerLang = langs;
   }
-  return (await reader.recognize(frame, { rotateAuto: true })).data;
+  if (!singleLine) return (await reader.recognize(frame, { rotateAuto: true })).data;
+  const { PSM } = await import("tesseract.js");
+  const options = { rotateAuto: false, tessedit_pageseg_mode: PSM.SINGLE_LINE };
+  return (await reader.recognize(frame, options)).data;
 }
 
 export function denomination(input: string) {
@@ -92,14 +97,53 @@ export function printedNoteValue(text: string, confidence: number) {
   return hasIssuer && spelled.size === 0 && confidence >= 50 ? numeric : null;
 }
 
-export async function readBankPrint(bitmap: ImageBitmap, lang: Lang) {
+export async function readBankPrint(bitmap: ImageBitmap, lang: Lang, scene: HTMLCanvasElement) {
   const c = document.createElement("canvas");
   c.width = bitmap.width * 2;
   c.height = bitmap.height * 2;
   c.getContext("2d")!.drawImage(bitmap, 0, 0, c.width, c.height);
   bitmap.close();
   const { text, confidence } = await recognize(c, lang);
-  return printedNoteValue(text, confidence);
+  const whole = printedNoteValue(text, confidence);
+  if (whole) return whole;
+  // On illustrated reverses the value in words and the numeral can occupy
+  // opposite edges. Read each as a line instead of treating the art as text.
+  for (const flipped of [false, true]) {
+    const strip = (left: number, top: number, width: number, height: number) => {
+      const out = document.createElement("canvas");
+      out.width = Math.round(c.width * width);
+      out.height = Math.round(c.height * height);
+      const ctx = out.getContext("2d")!;
+      if (flipped) {
+        ctx.translate(out.width, out.height);
+        ctx.rotate(Math.PI);
+        left = 1 - left - width;
+        top = 1 - top - height;
+      }
+      ctx.drawImage(c, left * c.width, top * c.height, width * c.width, height * c.height,
+        0, 0, out.width, out.height);
+      return out;
+    };
+    const legend = await recognize(strip(0.53, 0.76, 0.45, 0.18), "en", true);
+    const words = legend.text.toLowerCase().replace(/[^a-z ]/g, " ").replace(/ +/g, " ").trim();
+    const amount = faceValues[words.replace(/ rupees?$/, "")];
+    if (!amount || !/ rupees?$/.test(words) || legend.confidence < 45) continue;
+    const corner = await recognize(strip(0.72, 0, 0.26, 0.24), "en", true);
+    const digits = corner.text.match(/\d+/g);
+    if (digits?.length) {
+      if (digits.length === 1 && digits[0] === amount) return amount;
+      continue;
+    }
+    let corroborated = legend.confidence >= 90;
+    if (!corroborated) {
+      const tighter = await recognize(strip(0.55, 0.79, 0.42, 0.14), "en", true);
+      corroborated = tighter.confidence >= 50 && tighter.text.trim().toLowerCase() === words;
+    }
+    if (corroborated) {
+      if (await containsBanknote(scene).catch(() => false)) return amount;
+    }
+  }
+  return null;
 }
 
 async function cloudNote(frame: HTMLCanvasElement, lang: Lang) {
@@ -156,7 +200,7 @@ export async function readFrame(
     if (!amount && typeof createImageBitmap === "function") {
       const { straightenNote } = await import("./noteCrop");
       const crop = straightenNote(frame);
-      if (crop) amount = await readBankPrint(await createImageBitmap(crop), lang);
+      if (crop) amount = await readBankPrint(await createImageBitmap(crop), lang, frame);
     }
     if (!amount && cloudNoteEnabled) amount = await cloudNote(frame, lang);
     return amount

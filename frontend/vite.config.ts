@@ -18,7 +18,20 @@ const runtimeFile = (name: string) =>
   );
 export default defineConfig({
   envDir: "..",
-  build: { outDir: "../dist", emptyOutDir: true },
+  build: {
+    outDir: "../dist",
+    emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "tf-core", test: /node_modules\/@tensorflow\/tfjs-core\// },
+            { name: "tf-webgl", test: /node_modules\/@tensorflow\/tfjs-backend-webgl\// },
+          ],
+        },
+      },
+    },
+  },
   worker: { format: "es" },
   plugins: [
     {

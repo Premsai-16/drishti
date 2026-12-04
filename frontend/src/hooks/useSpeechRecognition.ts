@@ -77,14 +77,18 @@ export function useSpeechRecognition(
   }, []);
 
   const startListening = useCallback(
-    (lang: string = defaultLanguage, continuous = false) => {
+    (lang: string = defaultLanguage, continuous = false, onError?: (message: string) => void) => {
+      function fail(message: string) {
+        setError(message);
+        setIsListening(false);
+        onError?.(message);
+      }
       const Ctor =
         (window as any).SpeechRecognition ||
         (window as any).webkitSpeechRecognition;
 
       if (!Ctor) {
-        setError("Speech recognition not supported in this browser.");
-        setIsListening(false);
+        fail("Speech recognition not supported in this browser.");
         return;
       }
 
@@ -128,13 +132,12 @@ export function useSpeechRecognition(
         if (code === "no-speech" && restart) return;
         if (code === "not-allowed" || code === "service-not-allowed") {
           setMicPermission("denied");
-          setError("Microphone permission denied.");
+          fail("Microphone permission denied.");
         } else if (code === "no-speech") {
-          setError("No speech detected.");
+          fail("No speech detected.");
         } else {
-          setError(`Speech recognition error: ${code}`);
+          fail(`Speech recognition error: ${code}`);
         }
-        setIsListening(false);
       };
 
       rec.onend = () => {
@@ -147,7 +150,7 @@ export function useSpeechRecognition(
               rec.start();
               setIsListening(true);
             } catch {
-              setError("Microphone stopped. Restart the assistant.");
+              fail("Microphone stopped. Restart the assistant.");
             }
           }, 300);
       };
@@ -158,8 +161,7 @@ export function useSpeechRecognition(
         setIsListening(true);
         rec.start();
       } catch {
-        setError("Failed to start listening.");
-        setIsListening(false);
+        fail("Failed to start listening.");
       }
     },
     [defaultLanguage],

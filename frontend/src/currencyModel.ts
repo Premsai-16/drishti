@@ -1,4 +1,5 @@
 import type * as ORT from "onnxruntime-web";
+import { ctx2d } from "./canvas";
 
 export const modelDirectory = "/vision/inr/";
 export const modelFiles = [
@@ -50,7 +51,8 @@ function pixels(
       ? new OffscreenCanvas(size, size)
       : document.createElement("canvas");
   c.width = c.height = size;
-  const ctx = c.getContext("2d")!;
+  const ctx = ctx2d(c);
+  ctx.imageSmoothingQuality = "high";
   if (normalize) ctx.drawImage(frame, 0, 0, size, size);
   else {
     const scale = size / Math.max(frame.width, frame.height);
@@ -77,15 +79,64 @@ function pixels(
   }
   return array;
 }
-export async function classifyNote(
-  frame: HTMLCanvasElement | OffscreenCanvas | ImageBitmap,
-  verifyRotation = true,
-): Promise<string | null> {
+async function getModels() {
   models ??= loadModels().catch((error) => {
     models = undefined;
     throw error;
   });
-  const { ort, detector, classifier } = await models;
+  return models;
+}
+
+// The detector can locate a banknote even when its denomination prediction is
+// ambiguous. Use presence only to corroborate a separately read printed value.
+type Frame = HTMLCanvasElement | OffscreenCanvas | ImageBitmap;
+async function detectionPeaks(frame: Frame) {
+  const { ort, detector } = await getModels();
+  const input = new ort.Tensor("float32", pixels(frame, 416, false), [1, 3, 416, 416]);
+  try {
+    const outputs = await detector.run({ [detector.inputNames[0]!]: input });
+    const output = outputs[detector.outputNames[0]!]!;
+    try {
+      const scores = output.data as Float32Array;
+      const count = output.dims[2]!;
+      return values.map((value, index) => ({
+        value, score: scores.subarray((4 + index) * count, (5 + index) * count)
+          .reduce((a, b) => Math.max(a, b), 0),
+      })).sort((a, b) => b.score - a.score);
+    } finally {
+      output.dispose();
+    }
+  } finally {
+    input.dispose();
+  }
+}
+
+export async function containsBanknote(frame: Frame) {
+  return (await detectionPeaks(frame))[0]!.score >= 0.5;
+}
+
+export async function verifyNoteViews(frame: Frame) {
+  const confident = async (image: Frame) => {
+    const [first, second] = await detectionPeaks(image);
+    return first!.score >= 0.78 && second!.score < 0.30 ? first!.value : null;
+  };
+  const first = await confident(frame);
+  if (!first) return null;
+  const turned = typeof OffscreenCanvas === "undefined"
+    ? document.createElement("canvas") : new OffscreenCanvas(1, 1);
+  turned.width = frame.width;
+  turned.height = frame.height;
+  const ctx = ctx2d(turned);
+  ctx.setTransform(-1, 0, 0, -1, frame.width, frame.height);
+  ctx.drawImage(frame, 0, 0);
+  return await confident(turned) === first ? first : null;
+}
+
+export async function classifyNote(
+  frame: HTMLCanvasElement | OffscreenCanvas | ImageBitmap,
+  verifyRotation = true,
+): Promise<string | null> {
+  const { ort, detector, classifier } = await getModels();
   async function infer(
     session: ORT.InferenceSession,
     size: number,
@@ -140,7 +191,7 @@ export async function classifyNote(
     ? document.createElement("canvas")
     : new OffscreenCanvas(224, 224);
   crop.width = crop.height = 224;
-  crop.getContext("2d")!.drawImage(frame, left, top, width, height, 0, 0, 224, 224);
+  ctx2d(crop).drawImage(frame, left, top, width, height, 0, 0, 224, 224);
   const cropConfidence = await confidence(crop);
   const corroborated = sceneConfidence >= 0.55 && cropConfidence >= 0.55 &&
     Math.max(sceneConfidence, cropConfidence) >= 0.76;
@@ -153,7 +204,7 @@ export async function classifyNote(
     ? document.createElement("canvas") : new OffscreenCanvas(1, 1);
   flipped.width = frame.width;
   flipped.height = frame.height;
-  const ctx = flipped.getContext("2d")!;
+  const ctx = ctx2d(flipped);
   ctx.setTransform(-1, 0, 0, -1, frame.width, frame.height);
   ctx.drawImage(frame, 0, 0);
   return await classifyNote(flipped, false) === values[index] ? values[index]! : null;

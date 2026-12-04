@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   Camera,
   ScanEye,
@@ -90,6 +90,13 @@ function App() {
   });
   const tr = (en: string, hi: string, kn: string) => phrase(lang, en, hi, kn);
   const idx = ({ en: 0, hi: 1, kn: 2 } as const)[lang];
+  const [reloadNeeded, setReloadNeeded] = useState(false);
+  useEffect(() => {
+    const onLoadFailure = () => setReloadNeeded(true);
+    window.addEventListener("vite:preloadError", onLoadFailure);
+    return () => window.removeEventListener("vite:preloadError", onLoadFailure);
+  }, []);
+  const [guide, setGuide] = useState(0);
   const [live, setLive] = useState(false),
     [busy, setBusy] = useState(false),
     [guardian, setGuardian] = useState(false);
@@ -110,12 +117,15 @@ function App() {
     locked = useRef(0),
     audio = useRef(true);
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
+  const [activeDevice, setActiveDevice] = useState("");
+  const [videoSize, setVideoSize] = useState({ width: 0, height: 0 });
   const selectedDevice = useRef("");
   const recognition = useSpeechRecognition(lang);
   const [assistant, setAssistant] = useState(false);
   const [counting, setCounting] = useState(false);
-  const ledger = useRef<number[]>([]),
-    target = useRef(""),
+  const ledger = useRef<number[]>([]);
+  const [countedNotes, setCountedNotes] = useState<number[]>([]);
+  const target = useRef(""),
     lastWords = useRef(""),
     line = useRef(0);
   const rate = useRef(Number(localStorage.getItem("drishti.rate")) || 1);
@@ -171,14 +181,15 @@ function App() {
     setMessage("");
     window.speechSynthesis?.cancel();
   }
+  const { stopListening } = recognition;
   useEffect(
     () => () => {
       epoch.current++;
       stream.current?.getTracks().forEach((t) => t.stop());
       window.speechSynthesis?.cancel();
-      recognition.stopListening();
+      stopListening();
     },
-    [recognition.stopListening],
+    [stopListening],
   );
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -237,6 +248,7 @@ function App() {
     setLive(true);
     selectedDevice.current =
       feed.getVideoTracks()[0]?.getSettings().deviceId || "";
+    setActiveDevice(selectedDevice.current);
     navigator.mediaDevices
       .enumerateDevices?.()
       .then((devices) => {
@@ -457,7 +469,7 @@ function App() {
                 "Could not complete the action. ",
                 "कार्य पूरा नहीं हुआ। ",
                 "ಕಾರ್ಯ ಪೂರ್ಣವಾಗಲಿಲ್ಲ. ",
-              ) + (err instanceof Error ? err.message : ""),
+              ) + (err instanceof Error ? err.message : typeof err === "string" ? err : ""),
         );
       }
     } finally {
@@ -508,6 +520,7 @@ function App() {
       );
     }
   }
+  const reportScan = useEffectEvent(report);
   useEffect(() => {
     if (!live || busy || guardian) return;
     let cancelled = false,
@@ -515,6 +528,7 @@ function App() {
     const accept = banknotePresence.current;
     let poorFrames = 0,
       previousHint = "";
+    let failedScans = 0;
     let worker: Worker | null = null;
     if (typeof OffscreenCanvas !== "undefined" && typeof createImageBitmap === "function") {
       try {
@@ -534,7 +548,7 @@ function App() {
         if (value || cancelled || typeof createImageBitmap !== "function") return value;
         const { straightenNote } = await import("./noteCrop");
         const crop = straightenNote(c);
-        return crop ? readBankPrint(await createImageBitmap(crop), lang) : null;
+        return crop ? readBankPrint(await createImageBitmap(crop), lang, c) : null;
       }
       if (!worker) return localScan();
       const image = await createImageBitmap(c);
@@ -544,44 +558,49 @@ function App() {
       }
       return new Promise<string | null>((resolve, reject) => {
         const activeWorker = worker!;
-        activeWorker.onmessage = (e) =>
-          e.data.print
-            ? readBankPrint(e.data.print, lang).then(resolve, reject)
-            : e.data.error
-              ? reject(Error("Note scan failed"))
-              : resolve(e.data.amount);
-        activeWorker.onerror = () => {
+        const retryLocally = () => {
           activeWorker.terminate();
           worker = null;
-          localScan().then(resolve, reject);
+          if (cancelled) resolve(null);
+          else localScan().then(resolve, reject);
         };
+        activeWorker.onmessage = ({ data }) => {
+          if (data.error) retryLocally();
+          else if (data.print) readBankPrint(data.print, lang, c).then(resolve, reject);
+          else resolve(data.amount);
+        };
+        activeWorker.onerror = retryLocally;
+        activeWorker.onmessageerror = retryLocally;
         activeWorker.postMessage(image, [image]);
       });
     }
     async function scan() {
       try {
-        if (cancelled || locked.current) return;
+        const preview = video.current;
+        if (cancelled || locked.current || !preview || preview.readyState < 2 ||
+            !preview.videoWidth || !preview.videoHeight) return;
         const amount = await detectNote();
+        failedScans = 0;
         if (cancelled || locked.current) return;
         if (!amount) {
           const hint = exposureHint(frame());
           poorFrames = hint && hint === previousHint ? poorFrames + 1 : 0;
           previousHint = hint || "";
           if (poorFrames === 4 && !window.speechSynthesis?.speaking)
-            report(
+            reportScan(
               hint === "dark"
-                ? tr(
+                ? phrase(lang,
                     "More light needed.",
                     "ज़्यादा रोशनी चाहिए।",
                     "ಹೆಚ್ಚಿನ ಬೆಳಕು ಬೇಕು.",
                   )
                 : hint === "bright"
-                  ? tr(
+                  ? phrase(lang,
                       "Tilt the camera away from the light.",
                       "कैमरा रोशनी से दूर घुमाएँ।",
                       "ಕ್ಯಾಮೆರಾವನ್ನು ಬೆಳಕಿನಿಂದ ದೂರ ತಿರುಗಿಸಿ.",
                     )
-                  : tr(
+                  : phrase(lang,
                       "Hold the camera steady.",
                       "कैमरा स्थिर रखें।",
                       "ಕ್ಯಾಮೆರಾವನ್ನು ಸ್ಥಿರವಾಗಿ ಹಿಡಿಯಿರಿ.",
@@ -593,19 +612,22 @@ function App() {
         }
         const value = accept(amount);
         if (value) {
-          if (counting) ledger.current.push(Number(value));
+          if (counting) {
+            ledger.current.push(Number(value));
+            setCountedNotes([...ledger.current]);
+          }
           const summary =
             value +
-            tr(" rupees", " रुपये", " ರೂಪಾಯಿ") +
+            phrase(lang, " rupees", " रुपये", " ರೂಪಾಯಿ") +
             (counting
-              ? tr(". Total ", ". कुल ", ". ಒಟ್ಟು ") +
+              ? phrase(lang, ". Total ", ". कुल ", ". ಒಟ್ಟು ") +
                 ledger.current.reduce((a, b) => a + b, 0)
               : "");
-          report(summary);
+          reportScan(summary);
           setHistory((h) =>
             [
               {
-                title: modes[2].name[idx],
+                title: modes[2]!.name[idx],
                 text: summary,
                 time: new Date().toLocaleTimeString(lang),
               },
@@ -613,19 +635,21 @@ function App() {
             ].slice(0, 8),
           );
         }
-      } catch {
-        if (!cancelled && previousHint !== "error") {
-          previousHint = "error";
-          report(
-            tr(
-              "Automatic scanning interrupted. Check the camera.",
-              "कैमरा जाँचें।",
-              "ಕ್ಯಾಮೆರಾ ಪರಿಶೀಲಿಸಿ.",
-            ),
+      } catch (error) {
+        if (cancelled) return;
+        failedScans++;
+        if (failedScans === 3) {
+          const message = phrase(lang,
+            "Automatic note scanning is unavailable. You can still use the other vision tools.",
+            "स्वचालित नोट स्कैन उपलब्ध नहीं है। दूसरे उपकरण इस्तेमाल कर सकते हैं।",
+            "ಸ್ವಯಂಚಾಲಿತ ನೋಟು ಸ್ಕ್ಯಾನ್ ಲಭ್ಯವಿಲ್ಲ. ಇತರ ಸಾಧನಗಳನ್ನು ಬಳಸಬಹುದು.",
           );
+          reportScan(message);
+          const detail = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+          if (detail) setMessage(message + " (" + detail + ")");
         }
       } finally {
-        if (!cancelled) timer = setTimeout(scan, 700);
+        if (!cancelled) timer = setTimeout(scan, Math.min(10000, 700 * 2 ** Math.min(failedScans, 4)));
       }
     }
     timer = setTimeout(scan, 450);
@@ -634,11 +658,12 @@ function App() {
       clearTimeout(timer);
       worker?.terminate();
     };
-  }, [live, busy, guardian, counting, lang]);
+  }, [live, busy, guardian, counting, lang, idx]);
   function startCounting() {
     if (counting) return;
     banknotePresence.current = noteGate();
     ledger.current = [];
+    setCountedNotes([...ledger.current]);
     setCounting(true);
     if (guardian) void run("guardian");
     else if (!live) void run("camera");
@@ -649,6 +674,7 @@ function App() {
   }
   function undoNote() {
     ledger.current.pop();
+    setCountedNotes([...ledger.current]);
     report(tr("Total ", "कुल ", "ಒಟ್ಟು ") + cashTotal());
   }
   function voice() {
@@ -658,15 +684,12 @@ function App() {
       return;
     }
     setAssistant(true);
-    recognition.startListening(lang, true);
+    recognition.startListening(lang, true, (error) => {
+      setAssistant(false);
+      report(error);
+    });
     if (!live) void run("camera");
   }
-  useEffect(() => {
-    if (assistant && recognition.error) {
-      setAssistant(false);
-      report(recognition.error);
-    }
-  }, [assistant, recognition.error]);
   useEffect(() => {
     recognition._setOnResult((raw) => {
       const text = raw.toLowerCase().trim();
@@ -869,7 +892,7 @@ function App() {
         labelMode ??
         (/note|currency|rupee|नोट|रुपय|ನೋಟು|ರೂಪಾಯಿ/i.test(text)
           ? "currency"
-          : /read|text|पढ़|पढ़|ಓದ/i.test(text)
+          : /read|text|पढ़|पढ़|ಓದ/i.test(text)
             ? "read"
             : /live detection|obstacle|alert|guardian|बाधा|ಅಡಚಣೆ/i.test(text)
               ? "guardian"
@@ -909,18 +932,30 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   });
   const cameraTitle = tr("Camera view", "कैमरा दृश्य", "ಕ್ಯಾಮೆರಾ ನೋಟ");
+  const guides = [
+    { label: tr("Read", "पढ़ें", "ಓದಿ"), quote: tr("A printed page can have a voice.", "एक पन्ना भी बोल सकता है।", "ಮುದ್ರಿತ ಪುಟಕ್ಕೂ ಧ್ವನಿ ಇದೆ."), tip: tr("Hold a printed page in view and say “read this”.", "पन्ना कैमरे के सामने रखकर “पढ़ें” कहें।", "ಪುಟವನ್ನು ಕ್ಯಾಮೆರಾ ಮುಂದೆ ಹಿಡಿದು “ಓದಿ” ಎಂದು ಹೇಳಿ.") },
+    { label: tr("Count", "गिनें", "ಎಣಿಸಿ"), quote: tr("One note at a time. One total you can hear.", "एक बार में एक नोट। कुल रकम सुनें।", "ಒಂದೊಂದೇ ನೋಟು. ಒಟ್ಟು ಮೊತ್ತವನ್ನು ಆಲಿಸಿ."), tip: tr("Show one banknote, wait for its value, then move it out of view before the next.", "एक नोट दिखाएँ, रकम सुनें और अगला नोट दिखाने से पहले इसे हटाएँ।", "ಒಂದು ನೋಟು ತೋರಿಸಿ, ಮೌಲ್ಯ ಕೇಳಿ, ಮುಂದಿನ ನೋಟು ತೋರಿಸುವ ಮೊದಲು ಅದನ್ನು ತೆಗೆಯಿರಿ.") },
+    { label: tr("Explore", "पहचानें", "ಗುರುತಿಸಿ"), quote: tr("An ordinary room has a story to tell.", "हर कमरे की अपनी कहानी है।", "ಪ್ರತಿ ಕೋಣೆಗೂ ಒಂದು ಕಥೆ ಇದೆ."), tip: tr("Point the camera at a familiar object to hear what Drishti recognizes.", "पहचानी हुई वस्तु पर कैमरा रखें और उसका विवरण सुनें।", "ಪರಿಚಿತ ವಸ್ತುವಿನ ಕಡೆಗೆ ಕ್ಯಾಮೆರಾ ಹಿಡಿದು ವಿವರಣೆ ಕೇಳಿ.") },
+  ];
+  const example = guides[guide]!;
   return (
     <>
+      <a className="skip-link" href="#workspace">{tr("Skip to camera", "कैमरे पर जाएँ", "ಕ್ಯಾಮೆರಾಗೆ ಹೋಗಿ")}</a>
       <header>
         <div className="brand">
           <img src="/favicon.svg" alt="" />
           <strong>Drishti</strong>
         </div>
+        <nav className="section-links" aria-label={tr("Workspace navigation", "कार्यक्षेत्र नेविगेशन", "ಕಾರ್ಯಕ್ಷೇತ್ರ ನ್ಯಾವಿಗೇಷನ್")}>
+          <a href="#workspace">{cameraTitle}</a>
+          <a href="#guide">{tr("Quick guide", "त्वरित गाइड", "ತ್ವರಿತ ಮಾರ್ಗದರ್ಶಿ")}</a>
+          <a href="#results">{tr("Results", "परिणाम", "ಫಲಿತಾಂಶಗಳು")}</a>
+        </nav>
         <div className="preferences">
           <label>
             <Languages size={19} />
             <select
-              aria-label="Language / भाषा / ಭಾಷೆ"
+              aria-label={tr("Language", "भाषा", "ಭಾಷೆ")}
               value={lang}
               disabled={busy}
               onChange={(e) => {
@@ -959,7 +994,12 @@ function App() {
         </div>
       </header>
       <main className={[compact && "compact", largeText && "large-text"].filter(Boolean).join(" ")}>
-        <h1>{tr("Vision workspace", "दृष्टि कार्यक्षेत्र", "ದೃಷ್ಟಿ ಕಾರ್ಯಕ್ಷೇತ್ರ")}</h1>
+        {reloadNeeded && <div role="alert" className="panel panelhead">
+          <span>{tr("A tool could not load. If you are counting cash, finish recording your total before reloading.", "उपकरण लोड नहीं हुआ। रीलोड करने से पहले कुल रकम लिख लें।", "ಸಾಧನ ಲೋಡ್ ಆಗಲಿಲ್ಲ. ಮರುಲೋಡ್ ಮಾಡುವ ಮೊದಲು ಒಟ್ಟು ಮೊತ್ತ ದಾಖಲಿಸಿ.")}</span>
+          <button onClick={() => window.location.reload()}>{tr("Reload workspace", "रीलोड करें", "ಮರುಲೋಡ್ ಮಾಡಿ")}</button>
+        </div>}
+        <div className="opening"><div>
+          <h1>{tr("Vision workspace", "दृष्टि कार्यक्षेत्र", "ದೃಷ್ಟಿ ಕಾರ್ಯಕ್ಷೇತ್ರ")}</h1>
         <p className="intro">
           {tr(
             "Start the assistant, then show a note or say “read this”.",
@@ -967,7 +1007,8 @@ function App() {
             "ಸುತ್ತಲಿನ ವಸ್ತುಗಳನ್ನು ಗುರುತಿಸಿ, ಅಕ್ಷರಗಳನ್ನು ಓದಿ ಮತ್ತು ನೋಟಿನ ಮುಖಬೆಲೆ ಕೇಳಿ.",
           )}
         </p>
-        <div className="workspace">
+        </div><a className="guide-link" href="#guide">{tr("Explore the quick guide", "त्वरित गाइड देखें", "ತ್ವರಿತ ಮಾರ್ಗದರ್ಶಿ ನೋಡಿ")} <ChevronRight size={17}/></a></div>
+        <div className="workspace" id="workspace" tabIndex={-1}>
           <section className="panel">
             <div className="panelhead">
               <h2>
@@ -981,20 +1022,20 @@ function App() {
             <div className={"view " + (live ? "active" : "")}>
               <video
                 ref={video}
+                onResize={({ currentTarget }) => setVideoSize({ width: currentTarget.videoWidth, height: currentTarget.videoHeight })}
                 muted
                 autoPlay
                 playsInline
                 aria-label={cameraTitle}
               />
-              {guardian && video.current && (
+              {guardian && videoSize.width > 0 && (
                 <svg
                   aria-hidden="true"
                   className="tracks"
-                  viewBox={`0 0 ${video.current.videoWidth} ${video.current.videoHeight}`}
+                  viewBox={`0 0 ${videoSize.width} ${videoSize.height}`}
                 >
                   {tracks.map((obj) => {
-                    const width = video.current!.videoWidth,
-                      height = video.current!.videoHeight;
+                    const { width, height } = videoSize;
                     return (
                       <g key={obj.id}>
                         <rect
@@ -1035,7 +1076,7 @@ function App() {
               <label className="device">
                 {tr("Camera", "कैमरा", "ಕ್ಯಾಮೆರಾ")}
                 <select
-                  value={selectedDevice.current}
+                  value={activeDevice}
                   disabled={busy}
                   onChange={(e) => {
                     selectedDevice.current = e.target.value;
@@ -1119,18 +1160,27 @@ function App() {
             </div>
             <NotePhoto lang={lang} onlineNotes={onlineNotes} onResult={text => {
               report(text);
-              setHistory(items => [{ title: modes[2].name[idx], text, time: new Date().toLocaleTimeString(lang) }, ...items].slice(0, 8));
+              setHistory(items => [{ title: modes[2]!.name[idx], text, time: new Date().toLocaleTimeString(lang) }, ...items].slice(0, 8));
             }} />
-          <label className="cloud"><input type="checkbox" checked={onlineNotes} onChange={e => setOnlineNotes(e.target.checked)} />
-            {tr("Send an unclear note image for an online second opinion when I use Identify note or Scan a note photo.", "नोट पहचानते समय अस्पष्ट तस्वीर की ऑनलाइन जाँच करें।", "ನೋಟು ಗುರುತಿಸುವಾಗ ಅಸ್ಪಷ್ಟ ಚಿತ್ರದ ಆನ್‌ಲೈನ್ ಪರಿಶೀಲನೆ ಮಾಡಿ.")}
-          </label>
+            <label className="cloud"><input type="checkbox" checked={onlineNotes} onChange={e => setOnlineNotes(e.target.checked)} />
+              {tr("Send an unclear note image for an online second opinion when I use Identify note or Scan a note photo.", "नोट पहचानते समय अस्पष्ट तस्वीर की ऑनलाइन जाँच करें।", "ನೋಟು ಗುರುತಿಸುವಾಗ ಅಸ್ಪಷ್ಟ ಚಿತ್ರದ ಆನ್‌ಲೈನ್ ಪರಿಶೀಲನೆ ಮಾಡಿ.")}
+            </label>
           </section>
         </div>
+        <section className="field-guide" id="guide">
+          <div className="guide-heading"><h2>{tr("Quick guide", "त्वरित गाइड", "ತ್ವರಿತ ಮಾರ್ಗದರ್ಶಿ")}</h2>
+            <div className="guide-options">{guides.map((item, i) => <button key={i} aria-pressed={guide === i} onClick={() => setGuide(i)}>{item.label}</button>)}</div>
+          </div>
+          <div key={guide} className="guide-page" aria-live="polite">
+            <blockquote>“{example.quote}”</blockquote><p>{example.tip}</p>
+          </div>
+          <button className="guide-start" disabled={busy || (guide === 1 && counting)} onClick={() => guide === 1 ? startCounting() : void run(guide === 0 ? "read" : "scene")}>{[tr("Read a page", "पन्ना पढ़ें", "ಪುಟ ಓದಿ"), tr("Start counting", "गिनती शुरू करें", "ಎಣಿಕೆ ಆರಂಭಿಸಿ"), tr("Describe the scene", "दृश्य का वर्णन करें", "ದೃಶ್ಯ ವಿವರಿಸಿ")][guide]} <ChevronRight size={18}/></button>
+        </section>
         <section className="cash-strip panel">
           <div><Banknote aria-hidden="true"/><h2>{tr("Cash counter", "नोट गिनें", "ನೋಟು ಎಣಿಕೆ")}</h2></div>
           {counting ? <>
-            <strong>{new Intl.NumberFormat(lang + "-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(cashTotal())}</strong>
-            <button disabled={!ledger.current.length} onClick={undoNote}>{tr("Undo last note", "पिछला नोट हटाएँ", "ಕೊನೆಯ ನೋಟು ರದ್ದು")}</button>
+            <strong>{new Intl.NumberFormat(lang + "-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(countedNotes.reduce((sum, value) => sum + value, 0))}</strong>
+            <button disabled={countedNotes.length === 0} onClick={undoNote}>{tr("Undo last note", "पिछला नोट हटाएँ", "ಕೊನೆಯ ನೋಟು ರದ್ದು")}</button>
             <button onClick={() => { setCounting(false); report(tr("Final total ", "कुल रकम ", "ಒಟ್ಟು ಹಣ ") + cashTotal()); }}>{tr("Finish count", "गिनती पूरी करें", "ಎಣಿಕೆ ಮುಗಿಸಿ")}</button>
           </> : <button disabled={busy} onClick={startCounting}>{tr("Count cash", "गिनती शुरू करें", "ಎಣಿಕೆ ಆರಂಭಿಸಿ")}</button>}
         </section>
@@ -1150,7 +1200,7 @@ function App() {
             ))}
           </div>
         </details>
-        <section className="panel output">
+        <section className="panel output" id="results">
           <div className="panelhead">
             <h2>
               <AudioLines />

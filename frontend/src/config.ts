@@ -1,16 +1,16 @@
 // Model configuration - all overridable via environment variables
 export const CONFIG = {
   // Vision models
-  MODEL_VISION: import.meta.env.VITE_MODEL_VISION || 'gemini-2.0-flash',
-  MODEL_FAST: import.meta.env.VITE_MODEL_FAST || 'gemini-2.0-flash-lite',
-  MODEL_LIVE: import.meta.env.VITE_MODEL_LIVE || 'gemini-2.0-flash-live-001',
+  MODEL_VISION: import.meta.env.VITE_MODEL_VISION || 'gemini-3.5-flash-lite',
+  MODEL_FAST: import.meta.env.VITE_MODEL_FAST || 'gemini-3.5-flash-lite',
+  MODEL_LIVE: import.meta.env.VITE_MODEL_LIVE || 'gemini-3.8-live',
 
   // Transcription and TTS
-  MODEL_TRANSCRIBE: import.meta.env.VITE_MODEL_TRANSCRIBE || 'gemini-2.0-flash',
-  MODEL_TTS: import.meta.env.VITE_MODEL_TTS || 'gemini-2.0-flash',
+  MODEL_TRANSCRIBE: import.meta.env.VITE_MODEL_TRANSCRIBE || 'gemini-3.5-flash-lite',
+  MODEL_TTS: import.meta.env.VITE_MODEL_TTS || 'gemini-2.5-flash-preview-tts',
 
   // API configuration
-  API_BASE_URL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000',
+  API_BASE_URL: import.meta.env.VITE_API_BASE_URL || '',
 
   // Language settings
   DEFAULT_LANGUAGE: (import.meta.env.VITE_DEFAULT_LANGUAGE as 'en' | 'kn' | 'hi') || 'en',

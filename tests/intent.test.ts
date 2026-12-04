@@ -1,102 +1,89 @@
 import { describe, it, expect } from 'vitest';
+import { classifyIntent, normalizeText } from '../backend/routes/intentEngine';
 
-// Test the intent matching logic (copied from server/routes/intent.ts)
-function normalizeText(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^\w\s]/g, ' ') // Normalize punctuation
-    .replace(/\s+/g, ' ') // Collapse multiple spaces
-    .trim();
-}
+const intent = (text: string) => classifyIntent(text).intent;
 
-const intentPatterns: Array<{ pattern: RegExp; intent: string; params?: string[] }> = [
-  // Read modes - ordered by specificity
-  { pattern: /\b(read|scan|recognize|text)\b.*\b(document|note|bill|receipt|pan)\b/i, intent: 'READ_DOCUMENT' },
-  { pattern: /\b(read|scan|recognize|text)\b.*\b(currency|money|note|₹|₹)\b/i, intent: 'READ_CURRENCY' },
-  { pattern: /\b(read|scan|recognize|text)\b.*\b(medicine|tablet|pill|dose|expiry|batch)\b/i, intent: 'READ_MEDICINE' },
-  { pattern: /\b(read|scan|recognize|text|ingredients)\b.*\b(nutrition|calorie|protein|sugar|sodium|allergen)\b/i, intent: 'READ_NUTRITION' },
-  { pattern: /\b(read|scan|recognize|text)\b.*\b(shopping|product|brand|mrp|price)\b/i, intent: 'READ_SHOPPING' },
-  { pattern: /\b(read|scan|recognize|text|what\'?s? .*text)\b/i, intent: 'READ_TEXT' },
-  { pattern: /\b(what's? around|scene|describe|what is around)\b/i, intent: 'READ_SCENE' },
-
-  // Guardian Mode
-  { pattern: /\b(guardian|protect|watch|surroundings|obstacle|safety)\b/i, intent: 'GUARDIAN_START' },
-  { pattern: /\b(stop guardian|stop watch|stop protection)\b/i, intent: 'GUARDIAN_STOP' },
-
-  // SOS
-  { pattern: /\b(sos|emergency|help|save me|danger)\b/i, intent: 'SOS' },
-
-  // Stop
-  { pattern: /\b(stop|enough|that's it|halt|s|निर्वाण)\b/i, intent: 'STOP_SPEAKING' },
-
-  // Help
-  { pattern: /\b(help|what can you do|features|commands)\b/i, intent: 'HELP' },
-];
-
-function getIntent(text: string): { intent: string; confidence: number } {
-  const normalized = normalizeText(text);
-
-  for (const pattern of intentPatterns) {
-    if (pattern.pattern.test(normalized)) {
-      return { intent: pattern.intent, confidence: 0.9 };
-    }
-  }
-
-  return { intent: 'UNKNOWN', confidence: 0.3 };
-}
-
-describe('Intent Engine', () => {
+describe('Intent engine (the real backend module)', () => {
   describe('English', () => {
     it('identifies READ_TEXT intent', () => {
-      expect(getIntent('read this').intent).toBe('READ_TEXT');
-      expect(getIntent('scan the text').intent).toBe('READ_TEXT');
-      expect(getIntent('what is this text').intent).toBe('READ_TEXT');
+      expect(intent('read this')).toBe('READ_TEXT');
+      expect(intent('scan the text')).toBe('READ_TEXT');
+      expect(intent('what is this text')).toBe('READ_TEXT');
     });
 
     it('identifies READ_CURRENCY intent', () => {
-      expect(getIntent('read the currency').intent).toBe('READ_CURRENCY');
-      expect(getIntent('scan money').intent).toBe('READ_CURRENCY');
-      expect(getIntent('read money').intent).toBe('READ_CURRENCY');
+      expect(intent('read the currency')).toBe('READ_CURRENCY');
+      expect(intent('scan money')).toBe('READ_CURRENCY');
+      expect(intent('read money')).toBe('READ_CURRENCY');
+    });
+
+    it('identifies other read modes', () => {
+      expect(intent('read this document')).toBe('READ_DOCUMENT');
+      expect(intent('scan medicine')).toBe('READ_MEDICINE');
+      expect(intent('read the nutrition label')).toBe('READ_NUTRITION');
+      expect(intent('read the price')).toBe('READ_SHOPPING');
     });
 
     it('identifies READ_SCENE intent', () => {
-      expect(getIntent('what is around me').intent).toBe('READ_SCENE');
-      expect(getIntent('describe the scene').intent).toBe('READ_SCENE');
+      expect(intent('what is around me')).toBe('READ_SCENE');
+      expect(intent("what's around")).toBe('READ_SCENE');
+      expect(intent('describe the scene')).toBe('READ_SCENE');
     });
 
-    it('identifies GUARDIAN_START intent', () => {
-      expect(getIntent('guardian mode').intent).toBe('GUARDIAN_START');
-      expect(getIntent('watch surroundings').intent).toBe('GUARDIAN_START');
+    it('identifies GUARDIAN_START and GUARDIAN_STOP intents', () => {
+      expect(intent('guardian mode')).toBe('GUARDIAN_START');
+      expect(intent('watch surroundings')).toBe('GUARDIAN_START');
+      expect(intent('stop guardian')).toBe('GUARDIAN_STOP');
     });
 
     it('identifies SOS intent', () => {
-      expect(getIntent('sos').intent).toBe('SOS');
-      expect(getIntent('emergency help').intent).toBe('SOS');
+      expect(intent('sos')).toBe('SOS');
+      expect(intent('emergency help')).toBe('SOS');
+      expect(intent('help me')).toBe('SOS');
+    });
+
+    it('does not raise an SOS for a plain help request', () => {
+      expect(intent('help')).toBe('HELP');
+      expect(intent('what can you do')).toBe('HELP');
     });
 
     it('identifies STOP_SPEAKING intent', () => {
-      expect(getIntent('stop').intent).toBe('STOP_SPEAKING');
-      expect(getIntent('enough').intent).toBe('STOP_SPEAKING');
+      expect(intent('stop')).toBe('STOP_SPEAKING');
+      expect(intent('enough')).toBe('STOP_SPEAKING');
     });
 
     it('normalizes text correctly', () => {
       expect(normalizeText('Hello!!!   World')).toBe('hello world');
-      expect(normalizeText('What s this???')).toBe('what s this');
+      expect(normalizeText("What's this???")).toBe('what s this');
     });
   });
 
-  describe('Typos and Fuzziness', () => {
-    it('handles common typos with fuzzy matching concept', () => {
-      // These tests document the intent engine behavior for typos
-      const result = getIntent('guardan'); // typo for guardian
-      // Current implementation doesn't do fuzzy matching, but documents expected behavior
-      expect(result.confidence).toBeLessThanOrEqual(1);
+  describe('Hindi and Kannada', () => {
+    it('matches native-script commands', () => {
+      expect(intent('नोट पढ़ें')).toBe('READ_CURRENCY');
+      expect(intent('दवा')).toBe('READ_MEDICINE');
+      expect(intent('मदद')).toBe('SOS');
+      expect(intent('ಹಣ ಓದಿ')).toBe('READ_CURRENCY');
+      expect(intent('ನಿಲ್ಲಿಸು')).toBe('STOP_SPEAKING');
     });
   });
 
-  describe('Unknown Intent', () => {
+  describe('Typos', () => {
+    it('tolerates a typo in longer keywords', () => {
+      expect(intent('guardan')).toBe('GUARDIAN_START');
+      expect(intent('curreny')).toBe('READ_CURRENCY');
+    });
+
+    it('never treats short filler words as commands', () => {
+      expect(intent('ok')).toBe('UNKNOWN');
+      expect(intent('hmm')).toBe('UNKNOWN');
+    });
+  });
+
+  describe('Unknown intent', () => {
     it('returns UNKNOWN for unrecognized input', () => {
-      expect(getIntent('xyzzylplugh').intent).toBe('UNKNOWN');
+      expect(intent('xyzzylplugh')).toBe('UNKNOWN');
+      expect(classifyIntent('xyzzylplugh').confidence).toBeLessThanOrEqual(0.5);
     });
   });
 });

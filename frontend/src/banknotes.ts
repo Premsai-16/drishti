@@ -1,6 +1,7 @@
-import { classifyNote } from "./currencyModel";
+import { classifyNote, verifyNoteViews } from "./currencyModel";
 import { straightenNote } from "./noteCrop";
 import jsfeat from "jsfeat";
+import { ctx2d } from "./canvas";
 
 interface Point {
   x: number;
@@ -28,7 +29,7 @@ export function features(
       : document.createElement("canvas");
   c.width = width;
   c.height = Math.round((image.height * width) / image.width);
-  const ctx = c.getContext("2d")!;
+  const ctx = ctx2d(c);
   ctx.drawImage(image, 0, 0, c.width, c.height);
   const gray = new jsfeat.matrix_t(c.width, c.height, jsfeat.U8C1_t);
   jsfeat.imgproc.grayscale(
@@ -233,15 +234,14 @@ export async function matchNote(frame: HTMLCanvasElement | ImageBitmap) {
   }
   // A square centre crop removes peripheral background in wide or portrait camera feeds.
   const side = Math.min(frame.width, frame.height);
-  if (side === Math.max(frame.width, frame.height)) return null;
+  const verified = await verifyNoteViews(frame);
+  if (verified || side === Math.max(frame.width, frame.height)) return verified;
   const center =
     typeof OffscreenCanvas === "undefined"
       ? document.createElement("canvas")
       : new OffscreenCanvas(side, side);
   center.width = center.height = side;
-  center
-    .getContext("2d")!
-    .drawImage(
+  ctx2d(center).drawImage(
       frame,
       (frame.width - side) / 2,
       (frame.height - side) / 2,
@@ -252,7 +252,7 @@ export async function matchNote(frame: HTMLCanvasElement | ImageBitmap) {
       side,
       side,
     );
-  return classifyNote(center);
+  return await classifyNote(center) ?? await verifyNoteViews(center);
 }
 function matchLayout(
   frame: HTMLCanvasElement | OffscreenCanvas | ImageBitmap,
@@ -286,7 +286,7 @@ function compareCrop(
       : new OffscreenCanvas(28, 14);
   c.width = 28;
   c.height = 14;
-  const ctx = c.getContext("2d")!;
+  const ctx = ctx2d(c);
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(crop, 0, 0, 28, 14);
   const data = ctx.getImageData(0, 0, 28, 14).data;

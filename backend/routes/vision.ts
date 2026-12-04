@@ -1,580 +1,450 @@
 import { Router, Request, Response } from 'express';
 import { body, validationResult } from 'express-validator';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type, type Schema } from '@google/genai';
 import { SERVER_CONFIG } from '../config.js';
 
 const router = Router();
-let genAI: GoogleGenAI | null = null;
+const genAI = SERVER_CONFIG.GEMINI_API_KEY
+  ? new GoogleGenAI({ apiKey: SERVER_CONFIG.GEMINI_API_KEY })
+  : null;
 
-// Initialize Gemini client
-if (SERVER_CONFIG.GEMINI_API_KEY) {
-  genAI = new GoogleGenAI({ apiKey: SERVER_CONFIG.GEMINI_API_KEY });
-}
+type Language = 'en' | 'kn' | 'hi';
+type Confidence = 'high' | 'medium' | 'low';
 
-// Vision response types
 interface VisionResponse {
   headline: string;
   spokenSummary: string;
   extractedText?: string;
   details?: Record<string, unknown>;
-  confidence: 'high' | 'medium' | 'low';
+  confidence: Confidence;
   needsRetry: boolean;
   disclaimer: string;
-  language: 'en' | 'kn' | 'hi';
+  language: Language;
 }
 
-// Helper to extract text response
-function getResponseText(response: any): string {
-  return response?.candidates?.[0]?.content?.parts?.[0]?.text || response?.text || '';
+class HttpError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
-// Vision mode handlers
-const visionHandlers = {
-  read: async (imageBase64: string, language: 'en' | 'kn' | 'hi'): Promise<VisionResponse> => {
-    if (!genAI) throw new Error('Gemini API key not configured');
+const pick = (lang: Language, en: string, hi: string, kn: string) => ({ en, hi, kn })[lang];
+const LANGUAGE_NAMES: Record<Language, string> = { en: 'English', hi: 'Hindi', kn: 'Kannada' };
+const CONFIDENCES: readonly Confidence[] = ['high', 'medium', 'low'];
+const VALID_NOTES = new Set([1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000]);
 
-    const prompt = language === 'kn'
-      ? 'ಈ ಚಿತ್ರದಲ್ಲಿನ ಎಲ್ಲಾ ಪಠ್ಯವನ್ನು ಪೂರ್ಣವಾಗಿ ಓದಿ. ಮೂಲ ಪಠ್ಯವನ್ನು ನೀಡಿ.'
-      : language === 'hi'
-        ? 'इस छवि में मौजूद सभी पाठ को पूरी तरह से पढ़ें। मूल पाठ दें।'
-        : 'Read all the text in the image completely. Provide the original text.';
+const confidenceSchema: Schema = { type: Type.STRING, enum: [...CONFIDENCES] };
 
-    const response = await genAI.models.generateContent({
-      model: SERVER_CONFIG.MODEL_VISION,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: 'image/jpeg',
-                data: imageBase64,
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'object',
-          properties: {
-            extractedText: { type: 'string' },
-            confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
-          },
-          required: ['extractedText', 'confidence'],
-        },
+function asConfidence(value: unknown): Confidence {
+  return CONFIDENCES.includes(value as Confidence) ? (value as Confidence) : 'low';
+}
+
+// Remove an optional "data:image/...;base64," prefix.
+function stripDataUrl(image: string): string {
+  return image.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+}
+
+async function askGemini(prompt: string, imageBase64: string, schema?: Schema): Promise<string> {
+  if (!genAI) throw new HttpError(503, 'Cloud vision is not configured.');
+  const response = await genAI.models.generateContent({
+    model: SERVER_CONFIG.MODEL_VISION,
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: prompt }, { inlineData: { mimeType: 'image/jpeg', data: imageBase64 } }],
       },
-    });
+    ],
+    config: schema ? { responseMimeType: 'application/json', responseSchema: schema } : undefined,
+  });
+  return response.text ?? '';
+}
 
-    const textResponse = getResponseText(response);
-    let parsedData: any;
-    try {
-      parsedData = JSON.parse(textResponse);
-    } catch {
-      parsedData = { extractedText: textResponse, confidence: 'medium' };
-    }
+function parseJson(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
 
+const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+const num = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+
+function failure(lang: Language, what: string, disclaimer: string): VisionResponse {
+  return {
+    headline: `${what} failed`,
+    spokenSummary: pick(
+      lang,
+      `Sorry, I could not process the ${what.toLowerCase()}. Please try again.`,
+      'क्षमा करें, प्रक्रिया पूरी नहीं हो सकी। कृपया फिर प्रयास करें।',
+      'ಕ್ಷಮಿಸಿ, ಇದನ್ನು ಪ್ರಕ್ರಿಯೆಗೊಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+    ),
+    confidence: 'low',
+    needsRetry: true,
+    disclaimer,
+    language: lang,
+  };
+}
+
+// Spoken labels for structured label readers.
+const L = (lang: Language) => ({
+  name: pick(lang, 'Name', 'नाम', 'ಹೆಸರು'),
+  strength: pick(lang, 'Strength', 'शक्ति', 'ಪ್ರಮಾಣ'),
+  dosage: pick(lang, 'Dosage', 'खुराक', 'ಡೋಸ್'),
+  warning: pick(lang, 'Warning', 'चेतावनी', 'ಎಚ್ಚರಿಕೆ'),
+  expires: pick(lang, 'Expires', 'समाप्ति', 'ಮುಕ್ತಾಯ'),
+  calories: pick(lang, 'Calories', 'कैलोरी', 'ಕ್ಯಾಲೋರಿ'),
+  protein: pick(lang, 'Protein', 'प्रोटीन', 'ಪ್ರೋಟೀನ್'),
+  carbs: pick(lang, 'Carbs', 'कार्ब्स', 'ಕಾರ್ಬ್ಸ್'),
+  fat: pick(lang, 'Fat', 'वसा', 'ಕೊಬ್ಬು'),
+  sugar: pick(lang, 'Sugar', 'चीनी', 'ಸಕ್ಕರೆ'),
+  sodium: pick(lang, 'Sodium', 'सोडियम', 'ಸೋಡಿಯಂ'),
+  allergens: pick(lang, 'Allergens', 'एलर्जन', 'ಅಲರ್ಜನ್'),
+  product: pick(lang, 'Product', 'उत्पाद', 'ಉತ್ಪನ್ನ'),
+  brand: pick(lang, 'Brand', 'ब्रांड', 'ಬ್ರಾಂಡ್'),
+  mrp: pick(lang, 'MRP', 'MRP', 'MRP'),
+  qty: pick(lang, 'Quantity', 'मात्रा', 'ಪ್ರಮಾಣ'),
+  total: pick(lang, 'Total', 'कुल', 'ಒಟ್ಟು'),
+  notes: pick(lang, 'Notes', 'नोट', 'ನೋಟುಗಳು'),
+  left: pick(lang, 'Left', 'बाईं ओर', 'ಎಡಕ್ಕೆ'),
+  center: pick(lang, 'Center', 'मध्य में', 'ಮಧ್ಯದಲ್ಲಿ'),
+  right: pick(lang, 'Right', 'दाईं ओर', 'ಬಲಕ್ಕೆ'),
+  noText: pick(lang, 'No readable text was found.', 'पढ़ने योग्य पाठ नहीं मिला।', 'ಓದಬಹುದಾದ ಪಠ್ಯ ಸಿಗಲಿಲ್ಲ.'),
+});
+
+const READ_PROMPT =
+  'Read all the text visible in this image completely and accurately, keeping the original wording and language. Do not translate or add commentary.';
+
+const visionHandlers: Record<string, (image: string, lang: Language) => Promise<VisionResponse>> = {
+  read: async (image, language) => {
+    const schema: Schema = {
+      type: Type.OBJECT,
+      properties: { extractedText: { type: Type.STRING }, confidence: confidenceSchema },
+      required: ['extractedText', 'confidence'],
+    };
+    const raw = await askGemini(READ_PROMPT, image, schema);
+    const data = parseJson(raw) ?? { extractedText: raw, confidence: 'medium' };
+    const text = str(data.extractedText);
+    const confidence = asConfidence(data.confidence);
     return {
-      headline: 'Text detected',
-      spokenSummary: `I found text in the image.`,
-      extractedText: parsedData.extractedText || textResponse,
-      confidence: parsedData.confidence || 'high',
+      headline: pick(language, 'Text detected', 'पाठ मिला', 'ಪಠ್ಯ ಪತ್ತೆಯಾಗಿದೆ'),
+      spokenSummary: text.slice(0, 1500) || L(language).noText,
+      extractedText: text,
+      confidence: text ? confidence : 'low',
+      needsRetry: !text || confidence === 'low',
+      disclaimer: pick(language, 'Please verify the text.', 'कृपया पाठ जाँच लें।', 'ದಯವಿಟ್ಟು ಪಠ್ಯವನ್ನು ಪರಿಶೀಲಿಸಿ.'),
+      language,
+    };
+  },
+
+  document: async (image, language) => {
+    const schema: Schema = {
+      type: Type.OBJECT,
+      properties: { text: { type: Type.STRING }, confidence: confidenceSchema },
+      required: ['text', 'confidence'],
+    };
+    const raw = await askGemini(
+      'Read the document in this image completely, in reading order, keeping the original wording and language.',
+      image,
+      schema,
+    );
+    const data = parseJson(raw) ?? { text: raw, confidence: 'medium' };
+    const text = str(data.text);
+    const confidence = asConfidence(data.confidence);
+    return {
+      headline: pick(language, 'Document content', 'दस्तावेज़ की सामग्री', 'ದಾಖಲೆಯ ವಿಷಯ'),
+      spokenSummary: text.slice(0, 1500) || L(language).noText,
+      extractedText: text,
+      confidence: text ? confidence : 'low',
+      needsRetry: !text || confidence === 'low',
+      disclaimer: pick(language, 'Please verify the document text.', 'कृपया दस्तावेज़ का पाठ जाँच लें।', 'ದಯವಿಟ್ಟು ದಾಖಲೆಯ ಪಠ್ಯವನ್ನು ಪರಿಶೀಲಿಸಿ.'),
+      language,
+    };
+  },
+
+  currency: async (image, language) => {
+    const disclaimer = pick(
+      language,
+      'Please verify the currency amounts manually.',
+      'कृपया राशि स्वयं जाँच लें।',
+      'ದಯವಿಟ್ಟು ಮೊತ್ತವನ್ನು ನೀವೇ ಪರಿಶೀಲಿಸಿ.',
+    );
+    const schema: Schema = {
+      type: Type.OBJECT,
+      properties: {
+        notes: { type: Type.ARRAY, items: { type: Type.STRING } },
+        confidence: confidenceSchema,
+      },
+      required: ['notes', 'confidence'],
+    };
+    const raw = await askGemini(
+      'Identify clearly visible Indian rupee banknotes. For each note output only its face value in decimal digits. Verify the value against visible printing or identifiable design details. If no banknote is visible return an empty list and low confidence. If a value is unclear, use low confidence.',
+      image,
+      schema,
+    );
+    const data = parseJson(raw);
+    if (!data || !Array.isArray(data.notes)) return failure(language, 'Currency detection', disclaimer);
+
+    // Never trust model arithmetic: keep only real denominations and sum them here.
+    const values = data.notes
+      .map((n) => Number(String(n).replace(/[^\d]/g, '')))
+      .filter((n) => VALID_NOTES.has(n));
+    const allValid = values.length === data.notes.length;
+    const total = values.reduce((sum, n) => sum + n, 0);
+    const confidence = allValid ? asConfidence(data.confidence) : 'low';
+    const l = L(language);
+    const list = values.map((n) => `₹${n}`).join(', ');
+    return {
+      headline: `${l.total}: ₹${total}`,
+      spokenSummary: values.length ? `${l.notes}: ${list}. ${l.total}: ₹${total}` : pick(language, 'No banknote found.', 'कोई नोट नहीं मिला।', 'ಯಾವುದೇ ನೋಟು ಸಿಗಲಿಲ್ಲ.'),
+      details: { total, notes: values.map(String) },
+      confidence: values.length ? confidence : 'low',
+      needsRetry: !values.length || confidence === 'low',
+      disclaimer,
+      language,
+    };
+  },
+
+  scene: async (image, language) => {
+    const disclaimer = pick(
+      language,
+      'This is an AI description. Please verify your surroundings.',
+      'यह AI का विवरण है। कृपया अपने आसपास की जाँच करें।',
+      'ಇದು AI ವಿವರಣೆ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಸುತ್ತಮುತ್ತಲನ್ನು ಪರಿಶೀಲಿಸಿ.',
+    );
+    const schema: Schema = {
+      type: Type.OBJECT,
+      properties: {
+        left: { type: Type.STRING },
+        center: { type: Type.STRING },
+        right: { type: Type.STRING },
+        confidence: confidenceSchema,
+      },
+      required: ['left', 'center', 'right', 'confidence'],
+    };
+    const raw = await askGemini(
+      `Describe this scene for a blind person in three short parts: what is on the left, in the center, and on the right. Mention obstacles and approximate distances. Write the descriptions in ${LANGUAGE_NAMES[language]}.`,
+      image,
+      schema,
+    );
+    const data = parseJson(raw);
+    if (!data) return failure(language, 'Scene detection', disclaimer);
+    const l = L(language);
+    return {
+      headline: pick(language, 'Scene overview', 'दृश्य सारांश', 'ದೃಶ್ಯ ಸಾರಾಂಶ'),
+      spokenSummary: `${l.left}: ${str(data.left)}. ${l.center}: ${str(data.center)}. ${l.right}: ${str(data.right)}.`,
+      details: data,
+      confidence: asConfidence(data.confidence),
       needsRetry: false,
-      disclaimer: 'Please verify the text displayed.',
+      disclaimer,
       language,
     };
   },
 
-  currency: async (imageBase64: string, language: 'en' | 'kn' | 'hi'): Promise<VisionResponse> => {
-    if (!genAI) throw new Error('Gemini API key not configured');
-
-    const prompt = 'Identify clearly visible Indian banknotes. For each note output only its face value in decimal digits in notes. Verify the denomination against visible printing or identifiable design details. If no banknote is visible, return an empty list and low confidence. If the value is unclear, use low confidence. Sum the confirmed values in total.';
-
-    const response = await genAI.models.generateContent({
-      model: SERVER_CONFIG.MODEL_VISION,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: 'image/jpeg',
-                data: imageBase64,
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'object',
-          properties: {
-            notes: {
-              type: 'array',
-              items: { type: 'string' },
-            },
-            total: { type: 'number' },
-            confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
-          },
-          required: ['notes', 'total', 'confidence'],
-        },
+  medicine: async (image, language) => {
+    const schema: Schema = {
+      type: Type.OBJECT,
+      properties: {
+        name: { type: Type.STRING },
+        strength: { type: Type.STRING },
+        dosage: { type: Type.STRING },
+        warning: { type: Type.STRING },
+        expiry: { type: Type.STRING },
+        confidence: confidenceSchema,
       },
-    });
-
-    const textResponse = getResponseText(response);
-    let data: any;
-    try {
-      data = JSON.parse(textResponse);
-    } catch {
-      // Return error response if parsing fails
-      return {
-        headline: 'Currency detection failed',
-        spokenSummary: language === 'kn'
-          ? 'ನಿಮಿಷ ಜಾಗತಿಕರಣದಲ್ಲಿ ತಪ್ಪೇಸಿದ್ದಿದೆ.'
-          : language === 'hi'
-            ? 'कृपया पुनः प्रयास करें। त्रुटि हुई।'
-            : 'Sorry, I could not process the currency. Please try again.',
-        confidence: 'low',
-        needsRetry: true,
-        disclaimer: 'Please verify the currency amounts manually.',
-        language,
-      };
-    }
-
-    const notesList = data.notes.map((n: string) => `₹${n} note`).join(' and ');
-
-    return {
-      headline: `Total: ₹${data.total}`,
-      spokenSummary: language === 'kn'
-        ? `${notesList}. ಒಟ್ಟು ₹${data.total}`
-        : language === 'hi'
-          ? `${notesList}. कुल ₹${data.total}`
-          : `Notes: ${notesList}. Total: ₹${data.total}`,
-      details: { total: data.total, notes: data.notes },
-      confidence: data.confidence,
-      needsRetry: data.confidence === 'low',
-      disclaimer: 'Please verify the currency amounts manually.',
-      language,
+      required: ['confidence'],
     };
-  },
-
-  scene: async (imageBase64: string, language: 'en' | 'kn' | 'hi'): Promise<VisionResponse> => {
-    if (!genAI) throw new Error('Gemini API key not configured');
-
-    const prompt = language === 'kn'
-      ? 'ಚಿತ್ರದ ಎಡಭಾಗ, ಮಧ್ಯಭಾಗ ಮತ್ತು ಬಲಭಾಗದಲ್ಲಿ ಏನು ಕಾಣುತ್ತದೆ ಎಂಬುದನ್ನು ಕನ್ನಡದಲ್ಲಿ ವಿವರಿಸಿ.'
-      : language === 'hi'
-        ? 'इस चित्र क्षेत्र का विवरण दें। बाईं, मध्य और दाईं ओर के बिंदुओं में विवरण दें।'
-        : 'Describe this scene in three parts: left, center, and right.';
-
-    const response = await genAI.models.generateContent({
-      model: SERVER_CONFIG.MODEL_VISION,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: 'image/jpeg',
-                data: imageBase64,
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'object',
-          properties: {
-            left: { type: 'string' },
-            center: { type: 'string' },
-            right: { type: 'string' },
-            confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
-          },
-          required: ['left', 'center', 'right', 'confidence'],
-        },
-      },
-    });
-
-    const textResponse = getResponseText(response);
-    let data: any;
-    try {
-      data = JSON.parse(textResponse);
-    } catch {
-      return {
-        headline: 'Scene detection failed',
-        spokenSummary: language === 'kn'
-          ? 'ನಿಮಿಷ ಜಾಗತಿಕರಣದಲ್ಲಿ ತಪ್ಪೇಸಿದ್ದಿದೆ.'
-          : language === 'hi'
-            ? 'कृपया पुनः प्रयास करें। त्रुटि हुई।'
-            : 'Sorry, I could not process the scene. Please try again.',
-        confidence: 'low',
-        needsRetry: true,
-        disclaimer: 'This is an AI description. Please verify your surroundings.',
-        language,
-      };
-    }
-
-    return {
-      headline: 'Scene Overview',
-      spokenSummary: language === 'kn'
-        ? `ಎಡಕ್ಕೆ: ${data.left}. ಮಧ್ಯದಲ್ಲಿ: ${data.center}. ಬಲಕ್ಕೆ: ${data.right}`
-        : language === 'hi'
-          ? `बाईं ओर: ${data.left}. मध्य में: ${data.center}. दाईं ओर: ${data.right}`
-          : `Left: ${data.left}. Center: ${data.center}. Right: ${data.right}`,
-      details: data,
-      confidence: data.confidence,
-      needsRetry: false,
-      disclaimer: 'This is an AI description. Please verify your surroundings.',
-      language,
-    };
-  },
-
-  document: async (imageBase64: string, language: 'en' | 'kn' | 'hi'): Promise<VisionResponse> => {
-    if (!genAI) throw new Error('Gemini API key not configured');
-
-    const prompt = language === 'kn'
-      ? 'ಈ ಚಿತ್ರದಲ್ಲಿನ ಸರಳ ಅಥವಾ ಸ್ಪಷ್ಟ ದಸ್ತಾವೇಜ ಪಠ್ಯವನ್ನು ಓದಿ. ಸಂಪೂರ್ಣ ಮತ್ತು ಮೂಲ ಪಠ್ಯವನ್ನು ನೀಡಿ.'
-      : language === 'hi'
-        ? 'इस छवि में साफ़ और स्पष्ट दस्तावेज़ का पाठ पढ़ें। पूरा और मूल पाठ दें।'
-        : 'Read the clear and legible document text in the image. Provide complete and original text.';
-
-    const response = await genAI.models.generateContent({
-      model: SERVER_CONFIG.MODEL_VISION,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: 'image/jpeg',
-                data: imageBase64,
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'object',
-          properties: {
-            text: { type: 'string' },
-            confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
-          },
-          required: ['text', 'confidence'],
-        },
-      },
-    });
-
-    const textResponse = getResponseText(response);
-    let parsed: any;
-    try {
-      parsed = JSON.parse(textResponse);
-    } catch {
-      parsed = { text: textResponse, confidence: 'medium' };
-    }
-
-    return {
-      headline: 'Document content',
-      spokenSummary: parsed.text?.substring(0, 200) + (parsed.text?.length > 200 ? '...' : ''),
-      extractedText: parsed.text,
-      confidence: parsed.confidence as 'high' | 'medium' | 'low',
-      needsRetry: parsed.confidence === 'low',
-      disclaimer: 'Please verify the document text.',
-      language,
-    };
-  },
-
-  medicine: async (imageBase64: string, language: 'en' | 'kn' | 'hi'): Promise<VisionResponse> => {
-    if (!genAI) throw new Error('Gemini API key not configured');
-
-    const prompt = language === 'kn'
-      ? 'ಈ ಚಿತ್ರದ ಔಷಧಿ ಲೇಬಲ್‌ವನ್ನು ಓದಿ. ಒಟ್ಟು ವಿವರಗಳನ್ನು ನೀಡಿ: ಔಷಧಿ ಹೆಸರು, ಮಧ್ಯಮ, ದೂರು, ತೀವ್ರ, ಬಳಿಯ, ಮತ್ತು ಆಪಾಯ.'
-      : language === 'hi'
-        ? 'इस छवि में दवा के लेबल को पढ़ें। सभी विवरण दें: नाम, मध्यम, तीव्र, बल, आपाध, और आपतकाल।'
-        : 'Read the medicine label in the image. Provide all details: name, strength, dosage, warnings, and expiry.';
-
-    const response = await genAI.models.generateContent({
-      model: SERVER_CONFIG.MODEL_VISION,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: 'image/jpeg',
-                data: imageBase64,
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'object',
-          properties: {
-            name: { type: 'string' },
-            strength: { type: 'string' },
-            dosage: { type: 'string' },
-            warning: { type: 'string' },
-            expiry: { type: 'string' },
-            confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
-          },
-          required: ['confidence'],
-        },
-      },
-    });
-
-    const textResponse = getResponseText(response);
-    let data: any;
-    try {
-      data = JSON.parse(textResponse);
-    } catch {
-      data = { confidence: 'low' };
-    }
-
+    const raw = await askGemini(
+      `Read the medicine label in this image. Extract the medicine name, strength, dosage instructions, warnings and expiry date exactly as printed. Omit anything that is not visible. Write the warning text in ${LANGUAGE_NAMES[language]}.`,
+      image,
+      schema,
+    );
+    const data = parseJson(raw) ?? { confidence: 'low' };
+    const l = L(language);
     const details = [
-      data.name && `Name: ${data.name}`,
-      data.strength && `Strength: ${data.strength}`,
-      data.dosage && `Dosage: ${data.dosage}`,
-      data.warning && `Warning: ${data.warning}`,
-      data.expiry && `Expires: ${data.expiry}`,
-    ].filter(Boolean).join('. ');
-
+      str(data.name) && `${l.name}: ${str(data.name)}`,
+      str(data.strength) && `${l.strength}: ${str(data.strength)}`,
+      str(data.dosage) && `${l.dosage}: ${str(data.dosage)}`,
+      str(data.warning) && `${l.warning}: ${str(data.warning)}`,
+      str(data.expiry) && `${l.expires}: ${str(data.expiry)}`,
+    ]
+      .filter(Boolean)
+      .join('. ');
+    const confidence = details ? asConfidence(data.confidence) : 'low';
     return {
-      headline: 'Medicine information',
-      spokenSummary: details || 'Could not extract medicine details.',
+      headline: pick(language, 'Medicine information', 'दवा की जानकारी', 'ಔಷಧ ಮಾಹಿತಿ'),
+      spokenSummary: details || pick(language, 'Could not extract medicine details.', 'दवा की जानकारी नहीं मिल सकी।', 'ಔಷಧ ವಿವರ ಸಿಗಲಿಲ್ಲ.'),
       details: data,
-      confidence: data.confidence,
-      needsRetry: data.confidence === 'low',
-      disclaimer: 'This is not medical advice. Consult a healthcare professional.',
+      confidence,
+      needsRetry: confidence === 'low',
+      disclaimer: pick(language, 'This is not medical advice. Consult a healthcare professional.', 'यह चिकित्सा सलाह नहीं है। डॉक्टर से परामर्श लें।', 'ಇದು ವೈದ್ಯಕೀಯ ಸಲಹೆಯಲ್ಲ. ವೈದ್ಯರನ್ನು ಸಂಪರ್ಕಿಸಿ.'),
       language,
     };
   },
 
-  nutrition: async (imageBase64: string, language: 'en' | 'kn' | 'hi'): Promise<VisionResponse> => {
-    if (!genAI) throw new Error('Gemini API key not configured');
-
-    const prompt = language === 'kn'
-      ? 'ಈ ಚಿತ್ರದ ಪೌಷ್ಟಿಕ ಲೇಬಲ್‌ವನ್ನು ಓದಿ. ಕ್ಯಾಲೋರಿ, ಪ್ರೋಟೀನ್, ಕಾರ್ಬೋಹೈಡ್ರೇಟ್, ಕಡriends, ಸಕ್ಕರೆ, ಒಣಗಿದ ನೀರಿನ ಭಾಗ, ಮತ್ತು ಅಲೆರ್ಜನ್‌ಗಳನ್ನು ನೀಡಿ.'
-      : language === 'hi'
-        ? 'इस छवि में पौष्टिक लेबल को पढ़ें। कैलोरी, प्रोटीन, कार्बोहाइड्रेट, फैट, शुगर, सोडियम, और एलर्जन्स दें।'
-        : 'Read the nutrition label in the image. Provide calories, protein, carbs, fat, sugar, sodium, and allergens.';
-
-    const response = await genAI.models.generateContent({
-      model: SERVER_CONFIG.MODEL_VISION,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: 'image/jpeg',
-                data: imageBase64,
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'object',
-          properties: {
-            calories: { type: 'number' },
-            protein: { type: 'number' },
-            carbs: { type: 'number' },
-            fat: { type: 'number' },
-            sugar: { type: 'number' },
-            sodium: { type: 'number' },
-            allergens: { type: 'array', items: { type: 'string' } },
-            confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
-          },
-          required: ['confidence'],
-        },
+  nutrition: async (image, language) => {
+    const schema: Schema = {
+      type: Type.OBJECT,
+      properties: {
+        calories: { type: Type.NUMBER },
+        protein: { type: Type.NUMBER },
+        carbs: { type: Type.NUMBER },
+        fat: { type: Type.NUMBER },
+        sugar: { type: Type.NUMBER },
+        sodium: { type: Type.NUMBER },
+        allergens: { type: Type.ARRAY, items: { type: Type.STRING } },
+        confidence: confidenceSchema,
       },
-    });
-
-    const textResponse = getResponseText(response);
-    let data: any;
-    try {
-      data = JSON.parse(textResponse);
-    } catch {
-      data = { confidence: 'low' };
-    }
-
+      required: ['confidence'],
+    };
+    const raw = await askGemini(
+      'Read the nutrition label in this image. Extract calories (kcal), protein, carbohydrates, fat and sugar in grams, sodium in milligrams, and any allergens, per serving as printed. Omit anything that is not visible.',
+      image,
+      schema,
+    );
+    const data = parseJson(raw) ?? { confidence: 'low' };
+    const l = L(language);
+    const allergens = Array.isArray(data.allergens) ? data.allergens.map(String).filter(Boolean) : [];
+    const field = (label: string, value: unknown, unit = '') =>
+      num(value) !== undefined ? `${label}: ${num(value)}${unit}` : '';
     const details = [
-      data.calories !== undefined && `Calories: ${data.calories}`,
-      data.protein !== undefined && `Protein: ${data.protein}g`,
-      data.carbs !== undefined && `Carbs: ${data.carbs}g`,
-      data.fat !== undefined && `Fat: ${data.fat}g`,
-      data.sugar !== undefined && `Sugar: ${data.sugar}g`,
-      data.sodium !== undefined && `Sodium: ${data.sodium}mg`,
-      data.allergens?.length && `Allergens: ${data.allergens.join(', ')}`,
-    ].filter(Boolean).join('. ');
-
+      field(l.calories, data.calories),
+      field(l.protein, data.protein, 'g'),
+      field(l.carbs, data.carbs, 'g'),
+      field(l.fat, data.fat, 'g'),
+      field(l.sugar, data.sugar, 'g'),
+      field(l.sodium, data.sodium, 'mg'),
+      allergens.length ? `${l.allergens}: ${allergens.join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('. ');
+    const confidence = details ? asConfidence(data.confidence) : 'low';
     return {
-      headline: 'Nutrition facts',
-      spokenSummary: details || 'Could not extract nutrition information.',
+      headline: pick(language, 'Nutrition facts', 'पोषण जानकारी', 'ಪೌಷ್ಟಿಕಾಂಶ ಮಾಹಿತಿ'),
+      spokenSummary: details || pick(language, 'Could not extract nutrition information.', 'पोषण जानकारी नहीं मिल सकी।', 'ಪೌಷ್ಟಿಕಾಂಶ ಮಾಹಿತಿ ಸಿಗಲಿಲ್ಲ.'),
       details: data,
-      confidence: data.confidence,
-      needsRetry: data.confidence === 'low',
-      disclaimer: 'Please verify nutrition information on the package.',
+      confidence,
+      needsRetry: confidence === 'low',
+      disclaimer: pick(language, 'Please verify nutrition information on the package.', 'कृपया पैकेट पर पोषण जानकारी जाँच लें।', 'ದಯವಿಟ್ಟು ಪ್ಯಾಕೇಜ್‌ನಲ್ಲಿ ಪೌಷ್ಟಿಕಾಂಶ ಮಾಹಿತಿಯನ್ನು ಪರಿಶೀಲಿಸಿ.'),
       language,
     };
   },
 
-  shopping: async (imageBase64: string, language: 'en' | 'kn' | 'hi'): Promise<VisionResponse> => {
-    if (!genAI) throw new Error('Gemini API key not configured');
-
-    const prompt = language === 'kn'
-      ? 'ಈ ಚಿತ್ರದ ಷಾಪಿಂಗ್ ಲೇಬಲ್‌ವನ್ನು ಓದಿ.ಉತ್ಪನ್ನದ ಹೆಸರು, ಬ್ರಾಂಡ್, MRP,Qty, ಮತ್ತು ತೀರ್ಮಾನವನ್ನು ನೀಡಿ.'
-      : language === 'hi'
-        ? 'इस छवि में शॉपिंग लेबल को पढ़ें। उत्पाद का नाम, ब्रांड, MRP, मात्रा, और एक्सपायरी दें।'
-        : 'Read the shopping label in the image. Provide product name, brand, MRP, quantity, and expiry.';
-
-    const response = await genAI.models.generateContent({
-      model: SERVER_CONFIG.MODEL_VISION,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: 'image/jpeg',
-                data: imageBase64,
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'object',
-          properties: {
-            productName: { type: 'string' },
-            brand: { type: 'string' },
-            mrp: { type: 'number' },
-            quantity: { type: 'string' },
-            expiry: { type: 'string' },
-            confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
-          },
-          required: ['confidence'],
-        },
+  shopping: async (image, language) => {
+    const schema: Schema = {
+      type: Type.OBJECT,
+      properties: {
+        productName: { type: Type.STRING },
+        brand: { type: Type.STRING },
+        mrp: { type: Type.NUMBER },
+        quantity: { type: Type.STRING },
+        expiry: { type: Type.STRING },
+        confidence: confidenceSchema,
       },
-    });
-
-    const textResponse = getResponseText(response);
-    let data: any;
-    try {
-      data = JSON.parse(textResponse);
-    } catch {
-      data = { confidence: 'low' };
-    }
-
+      required: ['confidence'],
+    };
+    const raw = await askGemini(
+      'Read the product or price label in this image. Extract the product name, brand, printed MRP in rupees, net quantity and expiry or best-before date exactly as printed. Omit anything that is not visible.',
+      image,
+      schema,
+    );
+    const data = parseJson(raw) ?? { confidence: 'low' };
+    const l = L(language);
     const details = [
-      data.productName && `Product: ${data.productName}`,
-      data.brand && `Brand: ${data.brand}`,
-      data.mrp !== undefined && `MRP: ₹${data.mrp}`,
-      data.quantity && `Qty: ${data.quantity}`,
-      data.expiry && `Expires: ${data.expiry}`,
-    ].filter(Boolean).join('. ');
-
+      str(data.productName) && `${l.product}: ${str(data.productName)}`,
+      str(data.brand) && `${l.brand}: ${str(data.brand)}`,
+      num(data.mrp) !== undefined && `${l.mrp}: ₹${num(data.mrp)}`,
+      str(data.quantity) && `${l.qty}: ${str(data.quantity)}`,
+      str(data.expiry) && `${l.expires}: ${str(data.expiry)}`,
+    ]
+      .filter(Boolean)
+      .join('. ');
+    const confidence = details ? asConfidence(data.confidence) : 'low';
     return {
-      headline: 'Shopping label',
-      spokenSummary: details || 'Could not extract shopping label information.',
+      headline: pick(language, 'Shopping label', 'शॉपिंग लेबल', 'ಶಾಪಿಂಗ್ ಲೇಬಲ್'),
+      spokenSummary: details || pick(language, 'Could not extract label information.', 'लेबल की जानकारी नहीं मिल सकी।', 'ಲೇಬಲ್ ಮಾಹಿತಿ ಸಿಗಲಿಲ್ಲ.'),
       details: data,
-      confidence: data.confidence,
-      needsRetry: data.confidence === 'low',
-      disclaimer: 'Please verify price and details on the actual product.',
+      confidence,
+      needsRetry: confidence === 'low',
+      disclaimer: pick(language, 'Please verify price and details on the actual product.', 'कृपया उत्पाद पर कीमत और विवरण जाँच लें।', 'ದಯವಿಟ್ಟು ಉತ್ಪನ್ನದಲ್ಲಿ ಬೆಲೆ ಮತ್ತು ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ.'),
       language,
     };
   },
 };
 
+function sendError(res: Response, label: string, error: unknown) {
+  if (error instanceof HttpError) {
+    return res.status(error.status).json({ error: error.message });
+  }
+  // Log the provider error server-side; do not leak internals to the browser.
+  console.error(`${label}:`, error instanceof Error ? error.message : error);
+  return res.status(502).json({ error: 'The vision provider is unavailable. Please try again.' });
+}
+
+const imageField = body('image')
+  .isString()
+  .notEmpty()
+  .isLength({ max: SERVER_CONFIG.MAX_IMAGE_BASE64_CHARS + 64 })
+  .withMessage('Image is missing or larger than 4.5 MB.');
+
 // Vision API endpoint
-router.post('/',
-  body('image').isString().notEmpty(),
-  body('mode').isIn(['read', 'currency', 'scene', 'document', 'medicine', 'nutrition', 'shopping']),
+router.post(
+  '/',
+  imageField,
+  body('mode').isIn(Object.keys(visionHandlers)),
   body('language').optional().isIn(['en', 'kn', 'hi']),
   async (req: Request, res: Response) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({ error: 'Invalid input', details: errors.array() });
     }
-
-    const { image, mode, language = 'en' } = req.body;
-    const cleanImage = String(image).replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
-
+    const { image, mode, language = 'en' } = req.body as {
+      image: string;
+      mode: string;
+      language?: Language;
+    };
     try {
-      const handler = visionHandlers[mode as keyof typeof visionHandlers];
-      if (!handler) {
-        return res.status(400).json({ error: `Unknown mode: ${mode}` });
-      }
-
-      const result = await handler(cleanImage, language as 'en' | 'kn' | 'hi');
+      const result = await visionHandlers[mode]!(stripDataUrl(image), language);
       res.json(result);
     } catch (error) {
-      console.error('Vision API error:', error);
-      res.status(500).json({ error: 'Processing failed', message: (error as Error).message });
+      sendError(res, 'Vision API error', error);
     }
-  }
+  },
 );
 
 // Follow-up Q&A endpoint
-router.post('/followup',
-  body('image').isString().notEmpty(),
-  body('question').isString().notEmpty(),
+router.post(
+  '/followup',
+  imageField,
+  body('question').isString().trim().notEmpty().isLength({ max: 500 }),
   body('language').optional().isIn(['en', 'kn', 'hi']),
   async (req: Request, res: Response) => {
-    const { image, question, language = 'en' } = req.body;
-
-    if (!genAI) throw new Error('Gemini API key not configured');
-
-    try {
-      const prompt = language === 'kn'
-        ? `ಈ ಚಿತ್ರದಿಂದ ಈ ಪ್ರಶ್ನೆ ಮೇಲೆ ಉತ್ತರ ನೀಡಿ: ${question}`
-        : language === 'hi'
-          ? `इस छवि के आधार पर इस प्रश्न का उत्तर दें: ${question}`
-          : `Answer this question about the image: ${question}`;
-
-      const response = await genAI.models.generateContent({
-        model: SERVER_CONFIG.MODEL_VISION,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { text: prompt },
-              {
-                inlineData: {
-                  mimeType: 'image/jpeg',
-                  data: image,
-                },
-              },
-            ],
-          },
-        ],
-      });
-
-      res.json({ headline: question, spokenSummary: getResponseText(response) });
-    } catch (error) {
-      console.error('Follow-up error:', error);
-      res.status(500).json({ error: 'Follow-up failed', message: (error as Error).message });
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ error: 'Invalid input', details: errors.array() });
     }
-  }
+    const { image, question, language = 'en' } = req.body as {
+      image: string;
+      question: string;
+      language?: Language;
+    };
+    try {
+      const answer = await askGemini(
+        `Answer this question about the image for a blind person, briefly and in ${LANGUAGE_NAMES[language]}: ${question}`,
+        stripDataUrl(image),
+      );
+      res.json({ headline: question, spokenSummary: answer.trim() });
+    } catch (error) {
+      sendError(res, 'Follow-up error', error);
+    }
+  },
 );
 
 export default router;

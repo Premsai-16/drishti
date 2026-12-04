@@ -494,3 +494,42 @@ h1 { color: #2d205c; font-weight: 800; }
 .cash-strip div svg { color:#815000; }
 .cash-strip strong { font-size:1.5rem; font-variant-numeric:tabular-nums; }
 .photo-result { margin:10px 0 0; padding:12px; color:#30235d; background:#f3effc; border-radius:10px; line-height:1.5; }
+
+/* The field guide pairs each spoken task with its camera action. */
+:root { --ink: #231945; --iris: #49328e; --paper: #faf9f6; background: var(--paper); color: var(--ink); }
+body { background: radial-gradient(ellipse at 88% 0%, #ece8fd 0, transparent 32rem), var(--paper); }
+header { background: #fffefa; }
+.section-links, .guide-options, .guide-heading, .opening, .guide-link { display: flex; align-items: center; }
+.section-links { gap: 24px; }
+.section-links a, .guide-link { color: var(--iris); text-decoration-thickness: 1px; text-underline-offset: 5px; font-weight: 650; padding-block: 14px; }
+.section-links a { text-decoration: none; }
+.section-links a:hover { text-decoration: underline; }
+.skip-link { position: absolute; z-index: 5; top: 8px; left: 8px; padding: 12px; color: white; background: var(--ink); transform: translateY(-150%); }
+.skip-link:focus { transform: none; }
+.opening { justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+.opening .intro { margin-bottom: 0; }
+h1, .guide-page blockquote { font-family: "Baskerville", "Iowan Old Style", Georgia, serif; font-weight: 500; letter-spacing: -.045em; }
+h1 { font-size: clamp(2.65rem, 5.3vw, 4.8rem); }
+.guide-link { gap: 4px; }
+.panel { box-shadow: 0 8px 28px -22px #35225e66; }
+.view:not(.active) { background: radial-gradient(ellipse at 50% 48%, #524477 0, #332956 35%, transparent 65%), repeating-radial-gradient(ellipse at 5% 100%, transparent 0 12px, #c4b6fe35 13px, transparent 14px 21px), linear-gradient(110deg,#261e49,#4e3865 60%,#352654); }
+.lens { background: radial-gradient(circle at 32% 22%,#927cc7,#42306c 72%); box-shadow: 0 0 0 16px #bcabfc13, 0 0 0 30px #bcabfc0c; }
+.field-guide { padding: clamp(20px, 3.5vw, 44px); margin: 22px 0; border-radius: 20px; color: #fff; background: linear-gradient(115deg,#251d3f,#3b2c58); }
+.guide-heading { justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.guide-options { flex-wrap: wrap; gap: 6px; }
+.guide-options button { border-radius: 30px; color: #fff; border-color: #9f95b2; background: transparent; }
+.guide-options button[aria-pressed="true"], .guide-options button:hover:enabled { background: #e7defe; color: #23193b; }
+.guide-page blockquote { margin: 22px 0 8px; font-size: clamp(1.8rem,3.4vw,3rem); text-wrap: balance; }
+.guide-page p { color: #f1eafa; line-height: 1.6; margin: 0 0 18px; }
+.guide-start { color: #241937; background: #f4edda; }
+:where(a, .field-guide button):focus-visible { outline: 3px solid #6eacff; outline-offset: 4px; }
+@media (prefers-reduced-motion: no-preference) {
+  .guide-page, .opening, .workspace { animation: arrive 320ms ease-out both; }
+  .lens svg { animation: turn-lens 1100ms ease-out both; }
+  .tool, .guide-start { transition: transform 160ms ease, background-color 160ms ease; }
+  .tool:active:enabled, .guide-start:active:enabled { transform: scale(.985); }
+  @keyframes arrive { from { opacity: 0; transform: translateY(7px); } }
+  @keyframes turn-lens { from { transform: rotate(-38deg); } }
+}
+@media (max-width: 850px) { .section-links { display: none; } }
+@media (max-width: 650px) { .opening { align-items: flex-start; flex-direction: column; gap: 0; } .guide-heading { align-items: flex-start; flex-direction: column; } }

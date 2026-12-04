@@ -1,14 +1,26 @@
 import { useState } from "react";
 import { phrase, type Lang } from "../vision";
 
+import wasm from "@tensorflow/tfjs-backend-wasm/dist/tfjs-backend-wasm.wasm?url";
+import simd from "@tensorflow/tfjs-backend-wasm/dist/tfjs-backend-wasm-simd.wasm?url";
+import threaded from "@tensorflow/tfjs-backend-wasm/dist/tfjs-backend-wasm-threaded-simd.wasm?url";
+
 const storageKey = "drishti.contacts.v1";
 type Contact = { name: string; descriptor: number[] };
 let models:
-  | Promise<typeof import("@vladmandic/face-api/dist/face-api.esm.js")>
+  | Promise<typeof import("@vladmandic/face-api/dist/face-api.esm-nobundle.js")>
   | undefined;
 async function load() {
   models ??= (async () => {
-    const api = await import("@vladmandic/face-api/dist/face-api.esm.js");
+    const api = await import("@vladmandic/face-api/dist/face-api.esm-nobundle.js");
+    const { setWasmPaths } = await import("@tensorflow/tfjs-backend-wasm/dist/index.js");
+    setWasmPaths({
+      "tfjs-backend-wasm.wasm": wasm,
+      "tfjs-backend-wasm-simd.wasm": simd,
+      "tfjs-backend-wasm-threaded-simd.wasm": threaded,
+    });
+    const tf = await import("@tensorflow/tfjs");
+    await tf.ready();
     await Promise.all(
       [
         api.nets.tinyFaceDetector,

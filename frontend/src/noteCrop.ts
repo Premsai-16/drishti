@@ -1,3 +1,4 @@
+import { ctx2d } from "./canvas";
 // Locate a contiguous coloured sheet, then present its four corners as a flat note.
 // Colour only proposes a crop. Recognition still checks the printed design.
 export function straightenNote(frame: HTMLCanvasElement | ImageBitmap) {
@@ -13,7 +14,7 @@ export function straightenNote(frame: HTMLCanvasElement | ImageBitmap) {
   const w = 120,
     h = Math.max(2, Math.round((w * frame.height) / frame.width));
   const c = make(w, h),
-    ctx = c.getContext("2d")!;
+    ctx = ctx2d(c);
   ctx.drawImage(frame, 0, 0, w, h);
   const pix = ctx.getImageData(0, 0, w, h).data,
     mask = new Uint8Array(w * h);
@@ -87,11 +88,11 @@ export function straightenNote(frame: HTMLCanvasElement | ImageBitmap) {
   const ratio = (length(a, b) + length(e, d)) / (length(a, e) + length(b, d));
   if (ratio < 1.35 || ratio > 3.8) return null;
   const src = make(frame.width, frame.height),
-    source = src.getContext("2d")!;
+    source = ctx2d(src);
   source.drawImage(frame, 0, 0);
   const input = source.getImageData(0, 0, src.width, src.height).data;
   const out = make(600, 260),
-    dest = out.getContext("2d")!,
+    dest = ctx2d(out),
     image = dest.createImageData(600, 260);
   for (let j = 0; j < 260; j++) {
     const t = j / 259;

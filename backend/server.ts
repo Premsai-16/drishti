@@ -1,7 +1,7 @@
 // Load environment variables first
 import "dotenv/config";
 
-import express, { Request, Response } from "express";
+import express, { Request, Response, NextFunction } from "express";
 import http from "http";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
@@ -31,13 +31,15 @@ app.use(
 );
 
 // Body parsing
-app.use(express.json({ limit: "10mb" }));
-app.use(express.urlencoded({ extended: true }));
+// Images arrive as base64 (about 4.5 MB of binary data at most), so allow some JSON overhead.
+app.use(express.json({ limit: "7mb" }));
 
 // Rate limiting
 const limiter = rateLimit({
   windowMs: SERVER_CONFIG.RATE_LIMIT_WINDOW,
-  max: SERVER_CONFIG.RATE_LIMIT_MAX,
+  limit: SERVER_CONFIG.RATE_LIMIT_MAX,
+  standardHeaders: true,
+  legacyHeaders: false,
   message: { error: "Rate limit exceeded. Please try again later." },
 });
 app.use("/api/", limiter);
@@ -65,6 +67,9 @@ app.use("/api/vision", visionRouter);
 app.use("/api/intent", intentRouter);
 app.use("/api/transcribe", transcribeRouter);
 app.use("/api/tts", ttsRouter);
+app.use("/api", (_req: Request, res: Response) => {
+  res.status(404).json({ error: "Not found" });
+});
 
 // Health check endpoint (for debugging)
 app.get("/server-status", (_req: Request, res: Response) => {
@@ -92,6 +97,15 @@ app.use(helmet.contentSecurityPolicy({
   },
 }));
 app.use(express.static(webRoot));
+
+// JSON errors (for example an oversized or malformed request body).
+app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) return next(err);
+  const status = (err as { status?: number }).status ?? 500;
+  res.status(status).json({
+    error: status === 413 ? "Request too large." : status < 500 ? "Invalid request." : "Server error.",
+  });
+});
 
 // WebSocket upgrade handler for Live sessions
 server.on("upgrade", (request, socket, head) => {

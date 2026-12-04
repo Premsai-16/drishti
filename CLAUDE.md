@@ -13,11 +13,11 @@
 
 ## Key Files
 
-- `src/config.ts` - Model configuration (overridable via env vars)
-- `src/i18n/` - Translations for English, Kannada, Hindi
-- `src/hooks/useTranslation.ts` - Language hook
-- `server/config.ts` - Server configuration with API key validation
-- `server/routes/*.ts` - API endpoints
+- `frontend/src/config.ts` - Frontend configuration (overridable via VITE_ env vars)
+- `frontend/src/i18n/` - Translation tables for English, Kannada, Hindi
+- `frontend/src/hooks/useTranslation.ts` - Language hook
+- `backend/config.ts` - Server configuration with API key validation
+- `backend/routes/*.ts` - API endpoints (`intentEngine.ts` holds the pure, unit-tested intent logic)
 
 ## Development
 
@@ -37,7 +37,7 @@ npm run typecheck # Check types
 
 ## i18n Pattern
 
-Import translations from `src/i18n/*.ts` and use `t('key')` via `useTranslation()` hook.
+Import translations from `frontend/src/i18n/*.ts` and use `t('key')` via `useTranslation()` hook.
 
 Language names: `en`, `kn`, `hi`
 
@@ -46,7 +46,7 @@ Language names: `en`, `kn`, `hi`
 - API key never sent to browser
 - Rate limiting on all `/api/` endpoints
 - Helmet headers enabled
-- Image size limited to 4.5MB
+- Image size limited to 4.5MB (enforced by request validation)
 - No logging of sensitive data
 
 ## Privacy First
