@@ -35,8 +35,8 @@ const intentPatterns: Array<{ pattern: RegExp; intent: Intent }> = [
   { pattern: /\b(what s around|around me|scene|describe)\b/i, intent: 'READ_SCENE' },
 
   // Guardian mode: "stop" variants must be tested before the start pattern.
-  { pattern: /\b(stop|end)\b.*\b(guardian|watch|protection|obstacle|obstacles)\b/i, intent: 'GUARDIAN_STOP' },
-  { pattern: /\b(guardian|protect|watch|surroundings|obstacle|obstacles|safety)\b/i, intent: 'GUARDIAN_START' },
+  { pattern: /\b(stop|end)\b.*\b(tracking|guardian|watch|protection|obstacle|obstacles)\b/i, intent: 'GUARDIAN_STOP' },
+  { pattern: /\b(tracking|guardian|protect|watch|surroundings|obstacle|obstacles|safety)\b/i, intent: 'GUARDIAN_START' },
 
   // Help requests that are about the app come before the emergency pattern,
   // so asking "help" or "what can you do" never raises an SOS by accident.

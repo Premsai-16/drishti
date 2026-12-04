@@ -482,18 +482,11 @@ h1 { color: #2d205c; font-weight: 800; }
 .primary { box-shadow: 0 4px 12px #5035a32b; }
 .tool { border-radius: 14px; }
 .toolset { gap: 9px; }
-.note-photo { padding: 0 15px 16px; }
-.note-photo button { border-style:dashed; color:#483390; justify-content:center; width:100%; }
 .entry-actions { flex: 0 0 auto; display:grid; justify-items:end; gap: 4px; }
 .entry-actions button { min-width:44px; justify-content:center; }
 .large-text :is(button, label, .feedback, article p, .hint, .intro, summary, .tool b, .tool small) { font-size:1.25rem; line-height:1.5; }
 :where(button, input, select, summary):focus-visible { outline: 3px solid #1c58bd; outline-offset:3px; }
 @media (max-width:550px) { .controls button {flex:1 1 100%;} }
-.cash-strip { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:16px; padding:16px 22px; border-color:#ded0ae; background:linear-gradient(105deg,#fff4d6,#fffaf0 70%); }
-.cash-strip div { display:flex; align-items:center; gap:12px; flex:1 1 auto; }
-.cash-strip div svg { color:#815000; }
-.cash-strip strong { font-size:1.5rem; font-variant-numeric:tabular-nums; }
-.photo-result { margin:10px 0 0; padding:12px; color:#30235d; background:#f3effc; border-radius:10px; line-height:1.5; }
 
 /* The field guide pairs each spoken task with its camera action. */
 :root { --ink: #231945; --iris: #49328e; --paper: #faf9f6; background: var(--paper); color: var(--ink); }
@@ -533,3 +526,15 @@ h1 { font-size: clamp(2.65rem, 5.3vw, 4.8rem); }
 }
 @media (max-width: 850px) { .section-links { display: none; } }
 @media (max-width: 650px) { .opening { align-items: flex-start; flex-direction: column; gap: 0; } .guide-heading { align-items: flex-start; flex-direction: column; } }
+.trial { padding-block: 12px; border-top: 1px solid #d8d4e6; }
+.trial label { display: block; margin-top: 8px; }
+.trial select { min-height: 44px; }
+.output > button { margin: 12px 20px; }
+.view.capturing::after { content: ""; position: absolute; inset: 7%; border: 2px solid #fff; border-radius: 12px; pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) { .view.capturing::after { animation: arrive 260ms ease-out both; } }
+
+.opening-note { max-width: 27rem; border-inline-start: 3px solid #7863ae; padding-inline-start: 20px; }
+.opening-note blockquote { margin: 0; color: #3e3057; font: italic 1.35rem/1.4 Georgia, serif; }
+.opening-note .guide-link { display: inline-flex; }
+.tool.guardian[aria-pressed="true"] { border: 2px solid #345a46; background: #edf6ef; }
+@media (max-width: 650px) { .opening-note { margin-top: 15px; } }

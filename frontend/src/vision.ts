@@ -18,9 +18,8 @@ export const phrase = (lang: Lang, en: string, hi: string, kn: string) =>
 let detector: Promise<ObjectDetection> | undefined;
 export async function detect(frame: HTMLCanvasElement) {
   detector ??= (async () => {
-    const tf = await import("@tensorflow/tfjs");
-    await tf.ready();
-    const coco = await import("@tensorflow-models/coco-ssd");
+    const { prepareVisionRuntime } = await import("./visionRuntime");
+    const [coco] = await Promise.all([import("@tensorflow-models/coco-ssd"), prepareVisionRuntime()]);
     return coco.load({ modelUrl: "/vision/objects/model.json" });
   })().catch((error) => {
     detector = undefined;
@@ -193,6 +192,26 @@ export async function readFrame(
     input.width = Math.round(frame.width * scale);
     input.height = Math.round(frame.height * scale);
     input.getContext("2d")!.drawImage(frame, 0, 0, input.width, input.height);
+  }
+  // Lift dim paper toward white while preserving dark strokes for the OCR engine.
+  const preview = document.createElement("canvas");
+  preview.width = preview.height = 32;
+  const probe = preview.getContext("2d")!;
+  probe.drawImage(input, 0, 0, 32, 32);
+  const pixels = probe.getImageData(0, 0, 32, 32).data;
+  const luminance = [];
+  for (let i = 0; i < pixels.length; i += 4)
+    luminance.push(0.299 * pixels[i]! + 0.587 * pixels[i + 1]! + 0.114 * pixels[i + 2]!);
+  luminance.sort((a, b) => a - b);
+  const paper = luminance[Math.floor(luminance.length * 0.95)]!;
+  if (paper >= 45 && paper < 185) {
+    const bright = document.createElement("canvas");
+    bright.width = input.width;
+    bright.height = input.height;
+    const ctx = bright.getContext("2d")!;
+    ctx.filter = "brightness(" + (245 / paper) + ")";
+    ctx.drawImage(input, 0, 0);
+    input = bright;
   }
   const { text, confidence } = await recognize(input, lang);
   if (mode === "currency") {

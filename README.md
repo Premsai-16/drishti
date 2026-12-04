@@ -8,7 +8,7 @@ The `frontend/` workspace contains React, camera capture, OCR, tracking and PWA 
 
 ## Hands-free demo
 
-Activate **Start hands-free assistant** once and allow camera and microphone access. Show a note and hold it steady until the denomination is spoken. Say “count cash” to start a total, remove each note before showing the next, and say “undo last note” to correct the count. Say “open live detection” for obstacle alerts, “stop live detection” to return to scanning, or “read this” to hear print. “Stop talking” silences current speech. “What can I say?” reads command examples.
+Activate **Start hands-free assistant** once and allow camera and microphone access. Say “identify note” for a single denomination, “start tracking” for live obstacle alerts, “stop tracking” to end tracking, or “read this” to hear print. “Stop talking” silences current speech. “What can I say?” reads command examples.
 
 “Prepare offline” downloads the camera resources for the selected language. “Offline status” reads availability for note matching, object detection and OCR. Offline speech recognition depends on the browser and device.
 
@@ -17,11 +17,11 @@ Activate **Start hands-free assistant** once and allow camera and microphone acc
 - Select **Describe scene** to hear recognized objects and their positions in the frame.
 - Select **Read text** while holding a printed page steady. The reader uses the selected regional language alongside English.
 - Select **Identify note** with the whole note in view. Visual matching checks banknote features against reference designs. If the match is ambiguous, OCR looks for a printed denomination and currency wording.
-- Select **Obstacle alerts** to monitor consecutive frames. A recognized object occupying a large part of the image can trigger a spoken warning. Apparent size is a proximity heuristic. The camera cannot measure clearance or identify every hazard.
+- Select **Live obstacle tracking** to monitor consecutive frames. A recognized object occupying a large part of the image can trigger a spoken warning. Apparent size is a proximity heuristic. The camera cannot measure clearance or identify every hazard.
 - Select **Voice command** and say “describe scene,” “read text,” “identify note,” “obstacle alerts” or “stop.” The touch controls remain available across browsers.
 - Use **Replay latest** to repeat a result. Stop the camera to release its tracks.
 
-- Under **Document and label readers**, choose a document, price tag, food label or medicine label to read its visible text. Enabling cloud descriptions also requests structured label details.
+- Under **More tools and label readers**, choose a document, price tag, food label or medicine label to read its visible text. Enabling cloud descriptions also requests structured label details.
 - Open **Saved contacts** to enroll one consenting person at a time. Recognition compares local face descriptors. Names and descriptors are stored on this browser until removed. Enrollment does not store the camera image.
 - **Compact wearable layout** switches the workspace to a single column for small browser screens. Live tracking draws moving boxes and track IDs over the camera image.
 - Under **Camera preferences**, enable cloud scene descriptions to send a frame to the backend on demand. Core camera modes run locally by default. The Vite server proxies `/api` to localhost port 3000. Set `DRISHTI_BACKEND_URL` to change the proxy target or `VITE_API_BASE_URL` when building for a separate API origin.
@@ -36,6 +36,4 @@ Object recognition uses TensorFlow.js COCO-SSD with the lite MobileNet v2 model.
 
 The banknote scanner checks the geometric distribution and layout of matching features. Ambiguous images can also be checked using the local YOLO and MobileNet ONNX models from [Indian Currency Detector](https://huggingface.co/Rathnavelu/indian-currency-cnn-yolo). Camera focus, cropping and note series affect recognition.
 
-The workspace also accepts a banknote photo without camera permission. Choose **Scan a note photo** for a local reading. The **Cash counter** shows the session total and supports undo. Say “cash total” to hear the amount. Each recognition log entry has a replay control, and **Large text** in camera preferences is remembered on this device.
-
-While the camera workspace is open, the hands-free assistant automatically takes a short burst of frames, selects the sharpest, and compares it with bundled rupee-note designs and models. It speaks after two matching scans. Frames used by automatic scanning stay on the device. For a requested scan of an unclear note, the online second opinion can be enabled under Vision tools or by saying “online notes on”.
+For an unclear banknote, enable an online second opinion under Vision tools or say “online notes on”. The local scorecard records result and speech-start timings for manual scans and lets you rate the results. Open **Offline readiness** to prepare local models and check availability.

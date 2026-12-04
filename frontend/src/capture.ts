@@ -29,26 +29,6 @@ export async function steadyFrame(
   }
   return best;
 }
-export function noteGate() {
-  let candidate: string | null = null,
-    seen = 0,
-    announced: string | null = null,
-    missing = 0;
-  return (amount: string | null) => {
-    if (!amount) {
-      candidate = null;
-      seen = 0;
-      if (++missing >= 2) announced = null;
-      return null;
-    }
-    missing = 0;
-    seen = amount === candidate ? seen + 1 : 1;
-    candidate = amount;
-    if (seen < 2 || announced === amount) return null;
-    announced = amount;
-    return amount;
-  };
-}
 export function exposureHint(
   frame: HTMLCanvasElement,
 ): "dark" | "bright" | "blur" | null {

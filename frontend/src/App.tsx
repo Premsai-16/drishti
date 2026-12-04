@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Camera,
   ScanEye,
@@ -16,7 +16,6 @@ import {
   ChevronRight,
 } from "lucide-react";
 import {
-  readBankPrint,
   describe,
   readFrame,
   phrase,
@@ -25,13 +24,13 @@ import {
 } from "./vision";
 import { useSpeechRecognition } from "./hooks/useSpeechRecognition";
 
-import { NotePhoto } from "./components/NotePhoto";
+import { Scorecard, type Trial } from "./components/Scorecard";
 import { Contacts } from "./components/Contacts";
 import { obstacleTracker, type Track } from "./tracking";
 
 import { offlineTools } from "./offline";
 import { speechLines, labelField, type LabelField } from "./reading";
-import { noteGate, steadyFrame, exposureHint } from "./capture";
+import { steadyFrame, exposureHint } from "./capture";
 const modes = [
   {
     id: "scene",
@@ -66,9 +65,9 @@ const modes = [
   {
     id: "guardian",
     icon: Radar,
-    name: ["Obstacle alerts", "बाधा चेतावनी", "ಅಡಚಣೆ ಎಚ್ಚರಿಕೆ"],
+    name: ["Live obstacle tracking", "बाधा चेतावनी", "ಅಡಚಣೆ ಎಚ್ಚರಿಕೆ"],
     detail: [
-      "Listen for objects in your path",
+      "Follow detected objects and hear their direction",
       "रास्ते की वस्तुओं की सूचना सुनें",
       "ಮುಂದಿರುವ ವಸ್ತುಗಳ ಸೂಚನೆ ಕೇಳಿ",
     ],
@@ -96,6 +95,10 @@ function App() {
     window.addEventListener("vite:preloadError", onLoadFailure);
     return () => window.removeEventListener("vite:preloadError", onLoadFailure);
   }, []);
+  const [trials, setTrials] = useState<Trial[]>([]);
+  const measured = useRef(new Set<string>());
+  const [offline, setOffline] = useState<{ language: Lang; ready: Awaited<ReturnType<typeof offlineTools>> } | null>(null);
+  const [preparing, setPreparing] = useState(false);
   const [guide, setGuide] = useState(0);
   const [live, setLive] = useState(false),
     [busy, setBusy] = useState(false),
@@ -122,9 +125,6 @@ function App() {
   const selectedDevice = useRef("");
   const recognition = useSpeechRecognition(lang);
   const [assistant, setAssistant] = useState(false);
-  const [counting, setCounting] = useState(false);
-  const ledger = useRef<number[]>([]);
-  const [countedNotes, setCountedNotes] = useState<number[]>([]);
   const target = useRef(""),
     lastWords = useRef(""),
     line = useRef(0);
@@ -134,13 +134,12 @@ function App() {
   const lastUtterance = useRef("");
   const savedReading = useRef(""),
     savedPrice = useRef("");
-  const banknotePresence = useRef(noteGate());
   const pendingAction = useRef<{ mode: Mode; field?: LabelField } | null>(null);
   const runLatest = useRef<(mode: Mode, field?: LabelField) => Promise<void>>(
     async () => {},
   );
 
-  const speech = (text: string) => {
+  const speech = (text: string, onStart?: () => void) => {
     if (audio.current && window.speechSynthesis) {
       speechSynthesis.cancel();
       speechSynthesis.resume();
@@ -149,6 +148,7 @@ function App() {
       for (const [i, part] of parts.entries()) {
         const u = new SpeechSynthesisUtterance(part.trim());
         u.onstart = () => {
+          if (i === 0) onStart?.();
           if (text === lastWords.current) line.current = i;
         };
         u.rate = rate.current;
@@ -157,18 +157,17 @@ function App() {
       }
     }
   };
-  const report = (text: string) => {
+  const report = (text: string, onStart?: () => void) => {
     lastWords.current = text;
     line.current = 0;
     setMessage(text);
-    speech(text);
+    speech(text, onStart);
   };
   function stop() {
     pendingAction.current = null;
-    banknotePresence.current = noteGate();
     epoch.current++;
+    locked.current = 0;
     setAssistant(false);
-    setCounting(false);
     target.current = "";
     recognition.stopListening();
     stream.current?.getTracks().forEach((t) => t.stop());
@@ -266,31 +265,51 @@ function App() {
     return c;
   }
   async function run(action: Mode | "camera", field?: LabelField) {
+    if (action === "guardian" && guardian) {
+      epoch.current++;
+      locked.current = 0;
+      pendingAction.current = null;
+      target.current = "";
+      setTracks([]);
+      setGuardian(false);
+      setBusy(false);
+      report(tr("Tracking stopped.", "ट्रैकिंग बंद है।", "ಟ್ರ್ಯಾಕಿಂಗ್ ನಿಲ್ಲಿಸಲಾಗಿದೆ."));
+      return;
+    }
     if (locked.current) {
       if (action !== "camera") pendingAction.current = { mode: action, field };
       return;
     }
-    if (action === "guardian" && guardian) {
-      epoch.current++;
-      setTracks([]);
-      setGuardian(false);
-      setMessage("");
-      return;
-    }
+    const started = performance.now();
     const token = ++epoch.current;
+    const finish = (text: string) => {
+      if (action === "camera" || action === "guardian") return report(text);
+      const key = action + lang;
+      const trial: Trial = {
+        id: token, tool: [...modes, ...readers].find(m => m.id === action)!.name[idx],
+        language: lang, first: !measured.current.has(key),
+        elapsed: performance.now() - started, text,
+      };
+      measured.current.add(key);
+      setTrials(rows => [trial, ...rows].slice(0, 30));
+      report(text, () => {
+        const spoken = performance.now() - started;
+        setTrials(rows => rows.map(row => row.id === token ? { ...row, spoken } : row));
+      });
+    };
     locked.current = token;
     setTracks([]);
     setGuardian(false);
     setBusy(true);
     if (action !== "camera") setMode(action);
     try {
-      setMessage(tr("Opening camera…", "कैमरा खुल रहा है…", "ಕ್ಯಾಮೆರಾ ತೆರೆಯುತ್ತಿದೆ…"));
+      if (!live) report(tr("Opening camera…", "कैमरा खुल रहा है…", "ಕ್ಯಾಮೆರಾ ತೆರೆಯುತ್ತಿದೆ…"));
       await start(token);
       if (token !== epoch.current) return;
       if (action === "camera") {
         report(
           tr(
-            "Camera ready. Show a note or say read this.",
+            "Camera ready. Choose a tool or say read this.",
             "कैमरा तैयार है। नोट दिखाएँ या पढ़ें कहें।",
             "ಕ್ಯಾಮೆರಾ ಸಿದ್ಧ. ನೋಟು ತೋರಿಸಿ ಅಥವಾ ಓದಿ ಎಂದು ಹೇಳಿ.",
           ),
@@ -320,11 +339,27 @@ function App() {
                 )
               : tr("Analyzing frame…", "चित्र की जाँच…", "ಚಿತ್ರ ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ…"),
           );
-        const c =
+        let c =
           action === "guardian" || action === "scene"
             ? frame()
             : await steadyFrame(frame, () => token === epoch.current);
         if (token !== epoch.current) break;
+        if (action !== "guardian") {
+          const hint = exposureHint(c);
+          if (hint) {
+            report(hint === "dark" ? tr("Add some light.", "रोशनी बढ़ाएँ।", "ಬೆಳಕು ಹೆಚ್ಚಿಸಿ.") :
+              hint === "bright" ? tr("Tilt away from glare.", "चमक से दूर झुकाएँ।", "ಪ್ರತಿಫಲನ ಕಡಿಮೆ ಮಾಡಿ.") :
+              tr("Hold the camera steady.", "कैमरा स्थिर रखें।", "ಕ್ಯಾಮೆರಾ ಸ್ಥಿರವಾಗಿ ಹಿಡಿಯಿರಿ."));
+            for (let attempt = 0; attempt < 6 && exposureHint(c); attempt++) {
+              await new Promise(resolve => setTimeout(resolve, 250));
+              if (epoch.current !== token) return;
+              c = frame();
+            }
+          }
+          report(action === "read" || readers.some(r => r.id === action)
+            ? tr("Reading…", "पढ़ रहा है…", "ಓದುತ್ತಿದೆ…")
+            : tr("Scanning…", "स्कैन हो रहा है…", "ಸ್ಕ್ಯಾನ್ ಆಗುತ್ತಿದೆ…"));
+        }
         let growingAhead = false;
         let result =
           action === "scene" || action === "guardian"
@@ -427,7 +462,7 @@ function App() {
               : text;
           if (action === "guardian" && vibrate.current)
             navigator.vibrate?.(100);
-          report(output);
+          finish(output);
           setHistory((h) =>
             [
               {
@@ -458,7 +493,7 @@ function App() {
         if (!video.current?.videoWidth) stop();
         setTracks([]);
         setGuardian(false);
-        report(
+        finish(
           err instanceof DOMException && err.name === "NotAllowedError"
             ? tr(
                 "Camera access was denied. Allow camera access in your browser settings and try again.",
@@ -487,6 +522,7 @@ function App() {
   });
   async function offlineReport(prepare = false) {
     try {
+      if (prepare) setPreparing(true);
       if (prepare)
         setMessage(
           tr(
@@ -496,6 +532,7 @@ function App() {
           ),
         );
       const ready = await offlineTools(lang, prepare);
+      setOffline({ language: lang, ready });
       const status = (ok: boolean) =>
         ok ? tr("ready", "तैयार", "ಸಿದ್ಧ") : tr("unavailable", "अनुपलब्ध", "ಲಭ್ಯವಿಲ್ಲ");
       report(
@@ -518,164 +555,14 @@ function App() {
           "ಡೌನ್‌ಲೋಡ್ ಆಗಲಿಲ್ಲ. ಸಂಗ್ರಹ ಮತ್ತು ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿ.",
         ),
       );
-    }
+    } finally { if (prepare) setPreparing(false); }
   }
-  const reportScan = useEffectEvent(report);
-  useEffect(() => {
-    if (!live || busy || guardian) return;
-    let cancelled = false,
-      timer: ReturnType<typeof setTimeout>;
-    const accept = banknotePresence.current;
-    let poorFrames = 0,
-      previousHint = "";
-    let failedScans = 0;
-    let worker: Worker | null = null;
-    if (typeof OffscreenCanvas !== "undefined" && typeof createImageBitmap === "function") {
-      try {
-        worker = new Worker(new URL("./note.worker.ts", import.meta.url), {
-          type: "module",
-        });
-      } catch {
-        // Embedded browsers can disable workers while allowing local inference.
-      }
-    }
-    async function detectNote() {
-      const c = await steadyFrame(frame, () => !cancelled && !locked.current);
-      if (cancelled || locked.current) return null;
-      async function localScan() {
-        const { matchNote } = await import("./banknotes");
-        const value = await matchNote(c);
-        if (value || cancelled || typeof createImageBitmap !== "function") return value;
-        const { straightenNote } = await import("./noteCrop");
-        const crop = straightenNote(c);
-        return crop ? readBankPrint(await createImageBitmap(crop), lang, c) : null;
-      }
-      if (!worker) return localScan();
-      const image = await createImageBitmap(c);
-      if (cancelled) {
-        image.close();
-        return null;
-      }
-      return new Promise<string | null>((resolve, reject) => {
-        const activeWorker = worker!;
-        const retryLocally = () => {
-          activeWorker.terminate();
-          worker = null;
-          if (cancelled) resolve(null);
-          else localScan().then(resolve, reject);
-        };
-        activeWorker.onmessage = ({ data }) => {
-          if (data.error) retryLocally();
-          else if (data.print) readBankPrint(data.print, lang, c).then(resolve, reject);
-          else resolve(data.amount);
-        };
-        activeWorker.onerror = retryLocally;
-        activeWorker.onmessageerror = retryLocally;
-        activeWorker.postMessage(image, [image]);
-      });
-    }
-    async function scan() {
-      try {
-        const preview = video.current;
-        if (cancelled || locked.current || !preview || preview.readyState < 2 ||
-            !preview.videoWidth || !preview.videoHeight) return;
-        const amount = await detectNote();
-        failedScans = 0;
-        if (cancelled || locked.current) return;
-        if (!amount) {
-          const hint = exposureHint(frame());
-          poorFrames = hint && hint === previousHint ? poorFrames + 1 : 0;
-          previousHint = hint || "";
-          if (poorFrames === 4 && !window.speechSynthesis?.speaking)
-            reportScan(
-              hint === "dark"
-                ? phrase(lang,
-                    "More light needed.",
-                    "ज़्यादा रोशनी चाहिए।",
-                    "ಹೆಚ್ಚಿನ ಬೆಳಕು ಬೇಕು.",
-                  )
-                : hint === "bright"
-                  ? phrase(lang,
-                      "Tilt the camera away from the light.",
-                      "कैमरा रोशनी से दूर घुमाएँ।",
-                      "ಕ್ಯಾಮೆರಾವನ್ನು ಬೆಳಕಿನಿಂದ ದೂರ ತಿರುಗಿಸಿ.",
-                    )
-                  : phrase(lang,
-                      "Hold the camera steady.",
-                      "कैमरा स्थिर रखें।",
-                      "ಕ್ಯಾಮೆರಾವನ್ನು ಸ್ಥಿರವಾಗಿ ಹಿಡಿಯಿರಿ.",
-                    ),
-            );
-        } else {
-          poorFrames = 0;
-          previousHint = "";
-        }
-        const value = accept(amount);
-        if (value) {
-          if (counting) {
-            ledger.current.push(Number(value));
-            setCountedNotes([...ledger.current]);
-          }
-          const summary =
-            value +
-            phrase(lang, " rupees", " रुपये", " ರೂಪಾಯಿ") +
-            (counting
-              ? phrase(lang, ". Total ", ". कुल ", ". ಒಟ್ಟು ") +
-                ledger.current.reduce((a, b) => a + b, 0)
-              : "");
-          reportScan(summary);
-          setHistory((h) =>
-            [
-              {
-                title: modes[2]!.name[idx],
-                text: summary,
-                time: new Date().toLocaleTimeString(lang),
-              },
-              ...h,
-            ].slice(0, 8),
-          );
-        }
-      } catch (error) {
-        if (cancelled) return;
-        failedScans++;
-        if (failedScans === 3) {
-          const message = phrase(lang,
-            "Automatic note scanning is unavailable. You can still use the other vision tools.",
-            "स्वचालित नोट स्कैन उपलब्ध नहीं है। दूसरे उपकरण इस्तेमाल कर सकते हैं।",
-            "ಸ್ವಯಂಚಾಲಿತ ನೋಟು ಸ್ಕ್ಯಾನ್ ಲಭ್ಯವಿಲ್ಲ. ಇತರ ಸಾಧನಗಳನ್ನು ಬಳಸಬಹುದು.",
-          );
-          reportScan(message);
-          const detail = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-          if (detail) setMessage(message + " (" + detail + ")");
-        }
-      } finally {
-        if (!cancelled) timer = setTimeout(scan, Math.min(10000, 700 * 2 ** Math.min(failedScans, 4)));
-      }
-    }
-    timer = setTimeout(scan, 450);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      worker?.terminate();
-    };
-  }, [live, busy, guardian, counting, lang, idx]);
-  function startCounting() {
-    if (counting) return;
-    banknotePresence.current = noteGate();
-    ledger.current = [];
-    setCountedNotes([...ledger.current]);
-    setCounting(true);
-    if (guardian) void run("guardian");
-    else if (!live) void run("camera");
-    report(tr("Show one note at a time.", "एक समय में एक नोट दिखाएँ।", "ಒಂದೊಂದೇ ನೋಟು ತೋರಿಸಿ."));
-  }
-  function cashTotal() {
-    return ledger.current.reduce((sum, value) => sum + value, 0);
-  }
-  function undoNote() {
-    ledger.current.pop();
-    setCountedNotes([...ledger.current]);
-    report(tr("Total ", "कुल ", "ಒಟ್ಟು ") + cashTotal());
+  function startVoice(language: Lang) {
+    setAssistant(true);
+    recognition.startListening(language, true, (error) => {
+      setAssistant(false);
+      report(error);
+    });
   }
   function voice() {
     if (assistant) {
@@ -683,11 +570,7 @@ function App() {
       setAssistant(false);
       return;
     }
-    setAssistant(true);
-    recognition.startListening(lang, true, (error) => {
-      setAssistant(false);
-      report(error);
-    });
+    startVoice(lang);
     if (!live) void run("camera");
   }
   useEffect(() => {
@@ -716,16 +599,16 @@ function App() {
       if (/stop|बंद|ನಿಲ್ಲಿಸು/.test(text) && !/vibration|कंपन|ಕಂಪನ/.test(text)) {
         pendingAction.current = null;
         target.current = "";
+        locked.current = 0;
         epoch.current++;
         setGuardian(false);
         setTracks([]);
         setBusy(false);
-        setCounting(false);
         report(
           tr(
-            "Automatic note scanning.",
-            "नोट पहचान चालू।",
-            "ನೋಟು ಗುರುತಿಸುವಿಕೆ ಆನ್.",
+            "Action stopped.",
+            "कार्य रोका गया।",
+            "ಕ್ರಿಯೆ ನಿಲ್ಲಿಸಲಾಗಿದೆ.",
           ),
         );
         return;
@@ -758,25 +641,13 @@ function App() {
         speech(lastWords.current);
         return;
       }
-      if (/count cash|गिनो|ಎಣಿಸು/.test(text)) {
-        startCounting();
-        return;
-      }
-      if (/undo|वापस|ರದ್ದು/.test(text)) {
-        undoNote();
-        return;
-      }
-      if (/cash total|how much cash|कुल रकम|ಒಟ್ಟು ಹಣ/.test(text)) {
-        report(tr("Total ", "कुल ", "ಒಟ್ಟು ") + cashTotal());
-        return;
-      }
       if (/faster|slower|तेज़|धीरे|ವೇಗ|ನಿಧಾನ/.test(text)) {
         rate.current = /slower|धीरे|ನಿಧಾನ/.test(text) ? 0.8 : 1.25;
         localStorage.setItem("drishti.rate", String(rate.current));
         report(tr("Speed updated.", "गति बदली।", "ವೇಗ ಬದಲಾಯಿತು."));
         return;
       }
-      if (/find|खोज|ಹುಡುಕ/.test(text)) {
+      if (/find|खोज|ಹುಡುಕ/.test(text) && !/obstacle|बाधा|ಅಡಚಣೆ/.test(text)) {
         const label = /chair|कुर्सी|ಕುರ್ಚಿ/.test(text)
           ? "chair"
           : /bottle|बोतल|ಬಾಟಲಿ/.test(text)
@@ -804,9 +675,7 @@ function App() {
         speech(
           guardian
             ? tr("Obstacle detection", "बाधा पहचान", "ಅಡಚಣೆ ಗುರುತಿಸುವಿಕೆ")
-            : counting
-              ? tr("Cash counting", "नोट गिनना", "ನೋಟು ಎಣಿಕೆ")
-              : tr("Automatic note scanning", "नोट पहचान", "ನೋಟು ಗುರುತಿಸುವಿಕೆ"),
+            : tr("Single scan", "एकल स्कैन", "ಒಂದೇ ಸ್ಕ್ಯಾನ್"),
         );
         return;
       }
@@ -865,7 +734,7 @@ function App() {
       if (/help|what can i say|सहायता|ಸಹಾಯ/.test(text)) {
         speech(
           tr(
-            "Say read this, open live detection, find my chair, count cash, or repeat.",
+            "Say read this, open live detection, find my chair, identify note, or repeat.",
             "पढ़ें, बाधा पहचान, कुर्सी खोजें या दोहराएँ कहें।",
             "ಓದಿ, ಅಡಚಣೆ ಗುರುತಿಸಿ, ಕುರ್ಚಿ ಹುಡುಕಿ ಅಥವಾ ಮತ್ತೆ ಹೇಳಿ.",
           ),
@@ -894,7 +763,7 @@ function App() {
           ? "currency"
           : /read|text|पढ़|पढ़|ಓದ/i.test(text)
             ? "read"
-            : /live detection|obstacle|alert|guardian|बाधा|ಅಡಚಣೆ/i.test(text)
+            : /live detection|tracking|obstacle|alert|guardian|बाधा|ಅಡಚಣೆ/i.test(text)
               ? "guardian"
               : /scene|describe|around|see|दृश्य|आसपास|ದೃಶ್ಯ|ಸುತ್ತ/i.test(text)
                 ? "scene"
@@ -934,7 +803,7 @@ function App() {
   const cameraTitle = tr("Camera view", "कैमरा दृश्य", "ಕ್ಯಾಮೆರಾ ನೋಟ");
   const guides = [
     { label: tr("Read", "पढ़ें", "ಓದಿ"), quote: tr("A printed page can have a voice.", "एक पन्ना भी बोल सकता है।", "ಮುದ್ರಿತ ಪುಟಕ್ಕೂ ಧ್ವನಿ ಇದೆ."), tip: tr("Hold a printed page in view and say “read this”.", "पन्ना कैमरे के सामने रखकर “पढ़ें” कहें।", "ಪುಟವನ್ನು ಕ್ಯಾಮೆರಾ ಮುಂದೆ ಹಿಡಿದು “ಓದಿ” ಎಂದು ಹೇಳಿ.") },
-    { label: tr("Count", "गिनें", "ಎಣಿಸಿ"), quote: tr("One note at a time. One total you can hear.", "एक बार में एक नोट। कुल रकम सुनें।", "ಒಂದೊಂದೇ ನೋಟು. ಒಟ್ಟು ಮೊತ್ತವನ್ನು ಆಲಿಸಿ."), tip: tr("Show one banknote, wait for its value, then move it out of view before the next.", "एक नोट दिखाएँ, रकम सुनें और अगला नोट दिखाने से पहले इसे हटाएँ।", "ಒಂದು ನೋಟು ತೋರಿಸಿ, ಮೌಲ್ಯ ಕೇಳಿ, ಮುಂದಿನ ನೋಟು ತೋರಿಸುವ ಮೊದಲು ಅದನ್ನು ತೆಗೆಯಿರಿ.") },
+    { label: tr("Track", "ट्रैक करें", "ಟ್ರ್ಯಾಕ್ ಮಾಡಿ"), quote: tr("Where is the chair?", "कुर्सी कहाँ है?", "ಕುರ್ಚಿ ಎಲ್ಲಿದೆ?"), tip: tr("Point the camera across the room. Listen for the direction of detected objects.", "कमरे की ओर कैमरा करें और पहचानी गई वस्तुओं की दिशा सुनें।", "ಕೋಣೆಯತ್ತ ಕ್ಯಾಮೆರಾ ಹಿಡಿದು ಗುರುತಿಸಿದ ವಸ್ತುಗಳ ದಿಕ್ಕನ್ನು ಆಲಿಸಿ.") },
     { label: tr("Explore", "पहचानें", "ಗುರುತಿಸಿ"), quote: tr("An ordinary room has a story to tell.", "हर कमरे की अपनी कहानी है।", "ಪ್ರತಿ ಕೋಣೆಗೂ ಒಂದು ಕಥೆ ಇದೆ."), tip: tr("Point the camera at a familiar object to hear what Drishti recognizes.", "पहचानी हुई वस्तु पर कैमरा रखें और उसका विवरण सुनें।", "ಪರಿಚಿತ ವಸ್ತುವಿನ ಕಡೆಗೆ ಕ್ಯಾಮೆರಾ ಹಿಡಿದು ವಿವರಣೆ ಕೇಳಿ.") },
   ];
   const example = guides[guide]!;
@@ -967,7 +836,7 @@ function App() {
                 recognition.stopListening();
                 setMessage("");
                 setLang(e.target.value as Lang);
-                if (assistant) recognition.startListening(e.target.value, true);
+                if (assistant) startVoice(e.target.value as Lang);
               }}
             >
               <option value="en">English</option>
@@ -995,19 +864,19 @@ function App() {
       </header>
       <main className={[compact && "compact", largeText && "large-text"].filter(Boolean).join(" ")}>
         {reloadNeeded && <div role="alert" className="panel panelhead">
-          <span>{tr("A tool could not load. If you are counting cash, finish recording your total before reloading.", "उपकरण लोड नहीं हुआ। रीलोड करने से पहले कुल रकम लिख लें।", "ಸಾಧನ ಲೋಡ್ ಆಗಲಿಲ್ಲ. ಮರುಲೋಡ್ ಮಾಡುವ ಮೊದಲು ಒಟ್ಟು ಮೊತ್ತ ದಾಖಲಿಸಿ.")}</span>
+          <span>{tr("A tool could not load. Reload the workspace to try again.", "उपकरण लोड नहीं हुआ। पृष्ठ फिर लोड करें।", "ಸಾಧನ ಲೋಡ್ ಆಗಲಿಲ್ಲ. ಮತ್ತೊಮ್ಮೆ ಲೋಡ್ ಮಾಡಿ.")}</span>
           <button onClick={() => window.location.reload()}>{tr("Reload workspace", "रीलोड करें", "ಮರುಲೋಡ್ ಮಾಡಿ")}</button>
         </div>}
         <div className="opening"><div>
           <h1>{tr("Vision workspace", "दृष्टि कार्यक्षेत्र", "ದೃಷ್ಟಿ ಕಾರ್ಯಕ್ಷೇತ್ರ")}</h1>
         <p className="intro">
           {tr(
-            "Start the assistant, then show a note or say “read this”.",
+            "Read a page, identify a banknote, or track nearby objects with your camera.",
             "आसपास की वस्तुएँ पहचानें, लिखावट पढ़ें और नोट का मूल्य सुनें।",
             "ಸುತ್ತಲಿನ ವಸ್ತುಗಳನ್ನು ಗುರುತಿಸಿ, ಅಕ್ಷರಗಳನ್ನು ಓದಿ ಮತ್ತು ನೋಟಿನ ಮುಖಬೆಲೆ ಕೇಳಿ.",
           )}
         </p>
-        </div><a className="guide-link" href="#guide">{tr("Explore the quick guide", "त्वरित गाइड देखें", "ತ್ವರಿತ ಮಾರ್ಗದರ್ಶಿ ನೋಡಿ")} <ChevronRight size={17}/></a></div>
+        </div><div className="opening-note"><blockquote>{tr("“A familiar voice can change how a room feels.”", "“एक जानी-पहचानी आवाज़ कमरे का एहसास बदल सकती है।”", "“ಪರಿಚಿತ ಧ್ವನಿ ಒಂದು ಕೋಣೆಯ ಅನುಭವವನ್ನೇ ಬದಲಿಸಬಹುದು.”")}</blockquote><a className="guide-link" href="#guide">{tr("Explore the quick guide", "त्वरित गाइड देखें", "ತ್ವರಿತ ಮಾರ್ಗದರ್ಶಿ ನೋಡಿ")} <ChevronRight size={17}/></a></div></div>
         <div className="workspace" id="workspace" tabIndex={-1}>
           <section className="panel">
             <div className="panelhead">
@@ -1016,10 +885,10 @@ function App() {
                 {cameraTitle}
               </h2>
               <span className={"status " + (live ? "live" : "")}>
-                {live ? tr("Live", "चालू", "ಲೈವ್") : tr("Standby", "तैयार", "ಸಿದ್ಧ")}
+                {guardian ? tr("Tracking", "ट्रैकिंग चालू", "ಟ್ರ್ಯಾಕಿಂಗ್ ಸಕ್ರಿಯ") : live ? tr("Live", "चालू", "ಲೈವ್") : tr("Standby", "तैयार", "ಸಿದ್ಧ")}
               </span>
             </div>
-            <div className={"view " + (live ? "active" : "")}>
+            <div className={"view " + (live ? "active" : "") + (busy && live ? " capturing" : "")}>
               <video
                 ref={video}
                 onResize={({ currentTarget }) => setVideoSize({ width: currentTarget.videoWidth, height: currentTarget.videoHeight })}
@@ -1122,7 +991,7 @@ function App() {
             </div>
             <p className="hint">
               {tr(
-                "Hold one note in view. Drishti scans automatically and speaks its value.",
+                "For continuous alerts, choose Live obstacle tracking.",
                 "“दृश्य बताएँ” या “पढ़ें” बोलें।",
                 "“ದೃಶ್ಯ ವಿವರಿಸಿ” ಅಥವಾ “ಓದಿ” ಎಂದು ಹೇಳಿ.",
               )}
@@ -1136,21 +1005,20 @@ function App() {
               </h2>
             </div>
             <div className="toolset">
-              {modes.map(({ id, icon: Icon, name, detail }) => (
+              {[modes[3], modes[1], modes[2], modes[0]].map(({ id, icon: Icon, name, detail }) => (
                 <button
                   key={id}
-                  disabled={busy}
-                  className={"tool " + id + (mode === id ? " selected" : "")}
-                  onClick={() => void run(id)}
+                  disabled={busy && !(id === "guardian" && guardian)}
+                  aria-pressed={id === "guardian" ? guardian : undefined}
+                  className={"tool " + id + ((id === "guardian" ? guardian : mode === id) ? " selected" : "")}
+                  onClick={() => { target.current = ""; void run(id); }}
                 >
                   <i>
                     <Icon />
                   </i>
                   <span>
                     <b>
-                      {id === "guardian" && guardian
-                        ? tr("Stop alerts", "चेतावनी रोकें", "ಎಚ್ಚರಿಕೆ ನಿಲ್ಲಿಸಿ")
-                        : name[idx]}
+                      {id === "guardian" && guardian ? tr("Stop tracking", "ट्रैकिंग रोकें", "ಟ್ರ್ಯಾಕಿಂಗ್ ನಿಲ್ಲಿಸಿ") : name[idx]}
                     </b>
                     <small>{detail[idx]}</small>
                   </span>
@@ -1158,48 +1026,11 @@ function App() {
                 </button>
               ))}
             </div>
-            <NotePhoto lang={lang} onlineNotes={onlineNotes} onResult={text => {
-              report(text);
-              setHistory(items => [{ title: modes[2]!.name[idx], text, time: new Date().toLocaleTimeString(lang) }, ...items].slice(0, 8));
-            }} />
             <label className="cloud"><input type="checkbox" checked={onlineNotes} onChange={e => setOnlineNotes(e.target.checked)} />
-              {tr("Send an unclear note image for an online second opinion when I use Identify note or Scan a note photo.", "नोट पहचानते समय अस्पष्ट तस्वीर की ऑनलाइन जाँच करें।", "ನೋಟು ಗುರುತಿಸುವಾಗ ಅಸ್ಪಷ್ಟ ಚಿತ್ರದ ಆನ್‌ಲೈನ್ ಪರಿಶೀಲನೆ ಮಾಡಿ.")}
+              {tr("Send an unclear note image for an online second opinion during a requested live note scan.", "नोट पहचानते समय अस्पष्ट तस्वीर की ऑनलाइन जाँच करें।", "ನೋಟು ಗುರುತಿಸುವಾಗ ಅಸ್ಪಷ್ಟ ಚಿತ್ರದ ಆನ್‌ಲೈನ್ ಪರಿಶೀಲನೆ ಮಾಡಿ.")}
             </label>
           </section>
         </div>
-        <section className="field-guide" id="guide">
-          <div className="guide-heading"><h2>{tr("Quick guide", "त्वरित गाइड", "ತ್ವರಿತ ಮಾರ್ಗದರ್ಶಿ")}</h2>
-            <div className="guide-options">{guides.map((item, i) => <button key={i} aria-pressed={guide === i} onClick={() => setGuide(i)}>{item.label}</button>)}</div>
-          </div>
-          <div key={guide} className="guide-page" aria-live="polite">
-            <blockquote>“{example.quote}”</blockquote><p>{example.tip}</p>
-          </div>
-          <button className="guide-start" disabled={busy || (guide === 1 && counting)} onClick={() => guide === 1 ? startCounting() : void run(guide === 0 ? "read" : "scene")}>{[tr("Read a page", "पन्ना पढ़ें", "ಪುಟ ಓದಿ"), tr("Start counting", "गिनती शुरू करें", "ಎಣಿಕೆ ಆರಂಭಿಸಿ"), tr("Describe the scene", "दृश्य का वर्णन करें", "ದೃಶ್ಯ ವಿವರಿಸಿ")][guide]} <ChevronRight size={18}/></button>
-        </section>
-        <section className="cash-strip panel">
-          <div><Banknote aria-hidden="true"/><h2>{tr("Cash counter", "नोट गिनें", "ನೋಟು ಎಣಿಕೆ")}</h2></div>
-          {counting ? <>
-            <strong>{new Intl.NumberFormat(lang + "-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(countedNotes.reduce((sum, value) => sum + value, 0))}</strong>
-            <button disabled={countedNotes.length === 0} onClick={undoNote}>{tr("Undo last note", "पिछला नोट हटाएँ", "ಕೊನೆಯ ನೋಟು ರದ್ದು")}</button>
-            <button onClick={() => { setCounting(false); report(tr("Final total ", "कुल रकम ", "ಒಟ್ಟು ಹಣ ") + cashTotal()); }}>{tr("Finish count", "गिनती पूरी करें", "ಎಣಿಕೆ ಮುಗಿಸಿ")}</button>
-          </> : <button disabled={busy} onClick={startCounting}>{tr("Count cash", "गिनती शुरू करें", "ಎಣಿಕೆ ಆರಂಭಿಸಿ")}</button>}
-        </section>
-        <details className="panel extra">
-          <summary>
-            {tr(
-              "Document and label readers",
-              "दस्तावेज़ और लेबल",
-              "ದಾಖಲೆ ಮತ್ತು ಲೇಬಲ್‌ಗಳು",
-            )}
-          </summary>
-          <div className="reader-options">
-            {readers.map((r) => (
-              <button key={r.id} disabled={busy} onClick={() => void run(r.id)}>
-                {r.name[idx]}
-              </button>
-            ))}
-          </div>
-        </details>
         <section className="panel output" id="results">
           <div className="panelhead">
             <h2>
@@ -1225,6 +1056,7 @@ function App() {
                   "ಕ್ಯಾಮೆರಾ ಫಲಿತಾಂಶಗಳು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ.",
                 ))}
           </div>
+          <button disabled={busy || guardian} onClick={() => void run(mode)}>{tr("Scan again", "फिर स्कैन करें", "ಮತ್ತೆ ಸ್ಕ್ಯಾನ್ ಮಾಡಿ")}</button>
           {history.map((h, i) => (
             <article key={i}>
               <Radio size={18} />
@@ -1236,6 +1068,31 @@ function App() {
             </article>
           ))}
         </section>
+        <section className="field-guide" id="guide">
+          <div className="guide-heading"><h2>{tr("Quick guide", "त्वरित गाइड", "ತ್ವರಿತ ಮಾರ್ಗದರ್ಶಿ")}</h2>
+            <div className="guide-options">{guides.map((item, i) => <button key={i} aria-pressed={guide === i} onClick={() => setGuide(i)}>{item.label}</button>)}</div>
+          </div>
+          <div key={guide} className="guide-page" aria-live="polite">
+            <blockquote>“{example.quote}”</blockquote><p>{example.tip}</p>
+          </div>
+          <button className="guide-start" disabled={busy && !(guide === 1 && guardian)} onClick={() => { target.current = ""; void run(guide === 1 ? "guardian" : guide === 0 ? "read" : "scene"); }}>{[tr("Read a page", "पन्ना पढ़ें", "ಪುಟ ಓದಿ"), guardian ? tr("Stop tracking", "ट्रैकिंग रोकें", "ಟ್ರ್ಯಾಕಿಂಗ್ ನಿಲ್ಲಿಸಿ") : modes[3].name[idx], tr("Describe the scene", "दृश्य का वर्णन करें", "ದೃಶ್ಯ ವಿವರಿಸಿ")][guide]} <ChevronRight size={18}/></button>
+        </section>
+        <details className="panel extra">
+          <summary>
+            {tr(
+              "More tools and label readers",
+              "दस्तावेज़ और लेबल",
+              "ದಾಖಲೆ ಮತ್ತು ಲೇಬಲ್‌ಗಳು",
+            )}
+          </summary>
+          <div className="reader-options">
+            {readers.map((r) => (
+              <button key={r.id} disabled={busy} onClick={() => void run(r.id)}>
+                {r.name[idx]}
+              </button>
+            ))}
+          </div>
+        </details>
         <details className="panel extra">
           <summary>
             {tr("Camera preferences", "कैमरा विकल्प", "ಕ್ಯಾಮೆರಾ ಆಯ್ಕೆಗಳು")}
@@ -1257,6 +1114,7 @@ function App() {
             )}
           </label>
         </details>
+        <Scorecard trials={trials} lang={lang}/>
         <Contacts
           lang={lang}
           capture={() =>
@@ -1279,12 +1137,17 @@ function App() {
           </summary>
           <p className="feedback">
             {tr(
-              "Try “count cash”, “undo last note”, “find my chair”, “repeat”, “pause”, “continue”, “slower”, “brief alerts”, “vibration on”, “save this result”, or “saved result”.",
-              "नोट गिनो, कुर्सी खोजें, दोहराएँ, धीरे या सहेजें कहें।",
-              "ನೋಟು ಎಣಿಸು, ಕುರ್ಚಿ ಹುಡುಕಿ, ಮತ್ತೆ, ನಿಧಾನ ಅಥವಾ ಉಳಿಸಿ ಎಂದು ಹೇಳಿ.",
+              "Try “start tracking”, “identify note”, “find my chair”, “repeat”, “pause”, “continue”, “slower”, “brief alerts”, “vibration on”, “save this result”, or “saved result”.",
+              "बाधा पहचानें, कुर्सी खोजें, दोहराएँ, धीरे या सहेजें कहें।",
+              "ಅಡಚಣೆ ಗುರುತಿಸಿ, ಕುರ್ಚಿ ಹುಡುಕಿ, ಮತ್ತೆ, ನಿಧಾನ ಅಥವಾ ಉಳಿಸಿ ಎಂದು ಹೇಳಿ.",
             )}
           </p>
-          <button onClick={() => void offlineReport(true)}>
+        </details>
+        <details className="panel extra">
+          <summary>{tr("Offline readiness", "ऑफ़लाइन तैयारी", "ಆಫ್‌ಲೈನ್ ಸಿದ್ಧತೆ")}</summary>
+          <ul>{(["notes","objects","text"] as const).map((tool,i) => <li key={tool}>{[tr("Banknotes","नोट","ನೋಟು"),tr("Objects","वस्तुएँ","ವಸ್ತುಗಳು"),tr("Text","पाठ","ಪಠ್ಯ")][i]} · {offline?.language !== lang ? tr("Unchecked","जाँच बाकी","ಪರಿಶೀಲಿಸಿಲ್ಲ") : offline.ready[tool] ? tr("Ready","तैयार","ಸಿದ್ಧ") : tr("Unavailable","अनुपलब्ध","ಲಭ್ಯವಿಲ್ಲ")}</li>)}</ul>
+          <button disabled={preparing} onClick={() => void offlineReport(false)}>{tr("Check offline tools", "ऑफ़लाइन जाँचें", "ಆಫ್‌ಲೈನ್ ಪರಿಶೀಲಿಸಿ")}</button>
+          <button disabled={preparing} onClick={() => void offlineReport(true)}>
             {tr(
               "Prepare offline camera tools",
               "ऑफ़लाइन कैमरा तैयार करें",

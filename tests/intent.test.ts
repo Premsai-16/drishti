@@ -31,6 +31,8 @@ describe('Intent engine (the real backend module)', () => {
     });
 
     it('identifies GUARDIAN_START and GUARDIAN_STOP intents', () => {
+      expect(intent('start tracking')).toBe('GUARDIAN_START');
+      expect(intent('stop tracking')).toBe('GUARDIAN_STOP');
       expect(intent('guardian mode')).toBe('GUARDIAN_START');
       expect(intent('watch surroundings')).toBe('GUARDIAN_START');
       expect(intent('stop guardian')).toBe('GUARDIAN_STOP');

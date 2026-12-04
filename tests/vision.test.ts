@@ -38,6 +38,12 @@ describe("Indian currency", () => {
   });
 });
 describe("camera tracking", () => {
+  it("keeps separate IDs when two objects of the same class change detection order", () => {
+    const track = obstacleTracker();
+    const chair = (x: number) => ({ class: "chair", score: 0.9, bbox: [x, 10, 15, 20] as [number, number, number, number] });
+    const [left, right] = track([chair(10), chair(60)], 100, 100);
+    expect(track([chair(58), chair(12)], 100, 100).map(item => item.id)).toEqual([right!.id, left!.id]);
+  });
   it("keeps IDs during movement and discards lost tracks", () => {
     const update = obstacleTracker();
     const item = (x: number, w: number) => ({
@@ -54,21 +60,7 @@ describe("camera tracking", () => {
   });
 });
 
-import { noteGate } from "../frontend/src/capture";
 import { labelField, speechLines } from "../frontend/src/reading";
-it("confirms a note twice and waits for removal before recounting", () => {
-  const accept = noteGate();
-  expect(["50", "50", null, "50", null, null, "50", "50"].map(accept)).toEqual([
-    null,
-    "50",
-    null,
-    null,
-    null,
-    null,
-    null,
-    "50",
-  ]);
-});
 it("preserves decimal prices and dotted dates during spoken reading", () => {
   expect(speechLines("Price ₹19.50.\nExpiry 12.2027")).toEqual([
     "Price ₹19.50.",
